@@ -1,0 +1,58 @@
+const assert=require('node:assert/strict'),http=require('node:http'),fs=require('node:fs');
+const {chromium}=require(process.env.SIAC_QA_PLAYWRIGHT_PATH);
+(async()=>{
+ const src=process.argv[2]||'index.html';
+ const server=http.createServer((_q,res)=>res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'}).end(fs.readFileSync(src)));
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ const url='http://127.0.0.1:'+server.address().port;
+ const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox','--disable-dev-shm-usage','--no-zygote','--single-process']});
+ try{
+  const p=await browser.newPage({viewport:{width:1440,height:810}});
+  const errors=[];p.on('pageerror',e=>errors.push(e.message));await p.goto(url);
+  const more=p.locator('[data-action=dl-more]');
+  const cfg=async()=>{await more.click();await p.locator('.dl-more [data-to=settings]').click();};
+  await cfg();
+  await p.locator('#dl-profile-name').fill('Comedor del Valle');
+  const png=await p.evaluate(()=>{const c=document.createElement('canvas');c.width=90;c.height=50;const x=c.getContext('2d');x.fillStyle='#e47922';x.fillRect(0,0,90,50);return c.toDataURL('image/png').split(',')[1]});
+  await p.locator('#dl-restaurant-logo').setInputFiles({name:'logo-qa.png',mimeType:'image/png',buffer:Buffer.from(png,'base64')});
+  await p.locator('#dl-header-logo').waitFor({state:'visible'});
+  assert.equal(await p.locator('#dl-profile-name').inputValue(),'Comedor del Valle');
+  await p.getByRole('button',{name:'Guardar datos',exact:true}).click();
+  assert.equal(await p.locator('.restaurant b').innerText(),'Comedor del Valle');
+  assert.ok(await p.locator('#dl-header-logo').evaluate(img=>img.decode().then(()=>img.naturalWidth===90)));
+  const width=()=>p.locator('#dock').evaluate(e=>e.getBoundingClientRect().width);
+  const widths=[];
+  for(const k of ['compact','medium','wide','full']){await p.locator('#dl-dock-width').selectOption(k);widths.push(await width());}
+  assert.ok(widths.every((x,i)=>i===0||x>widths[i-1]),JSON.stringify(widths));
+  await p.locator('#dl-dock-width').selectOption('compact');
+  await p.reload();await p.locator('#dl-header-logo').waitFor({state:'visible'});
+  assert.equal(await p.locator('#dock').getAttribute('data-width'),'compact');
+  await p.setViewportSize({width:360,height:730});
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),360);
+  assert.ok(await p.locator('header .restaurant b').isVisible());
+  assert.ok(await p.locator('#dl-header-logo').isVisible());
+  if(!await p.locator('#dl-dock-width').count())await cfg();
+  await more.click();await p.locator('.dl-more [data-to=inventory]').click();
+  const edit=p.locator('[data-action=dl-ingredient][data-id]').first();
+  await edit.scrollIntoViewIfNeeded();
+  await p.evaluate(()=>window.scrollBy(0,200));
+  await edit.evaluate(e=>{e.focus({preventScroll:true});e.click()});
+  const dialog=p.getByRole('dialog'), close=p.getByRole('button',{name:'Cerrar ventana'});
+  await close.waitFor();
+  assert.equal(await p.locator('#dock').evaluate(e=>getComputedStyle(e).visibility),'hidden');
+  assert.equal(await p.evaluate(()=>document.body.style.position),'fixed');
+  const top=()=>p.locator('.shell').evaluate(e=>e.getBoundingClientRect().top);
+  const fixedTop=await top();
+  await p.mouse.move(5,690);await p.mouse.wheel(0,700);await p.waitForTimeout(200);assert.equal(await top(),fixedTop);
+  await close.click();await dialog.waitFor({state:'detached'});
+  assert.equal(await top(),fixedTop);
+  assert.equal(await p.locator('#dock').evaluate(e=>getComputedStyle(e).visibility),'visible');
+  assert.equal(await p.evaluate(()=>document.body.style.position),'');
+  await edit.evaluate(e=>e.click());await close.waitFor();await p.keyboard.press('Escape');await dialog.waitFor({state:'detached'});
+  await cfg();
+  await p.getByRole('button',{name:'Quitar logo',exact:true}).click();assert.ok(await p.locator('#dl-header-logo').isHidden());
+  await p.reload();assert.ok(await p.locator('#dl-header-logo').isHidden());
+  assert.deepEqual(errors,[]);
+  console.log('PASS: logo upload/rename/reload/removal, mobile header and menu, all four widths persist, modal hides nav, locks and restores scrolling, X/Escape.');
+ }finally{await browser.close();server.close()}
+})().catch(e=>{console.error(e);process.exitCode=1});
