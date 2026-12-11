@@ -2,10 +2,37 @@
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dvolada Local · Pruebas por negocio</title>
 <style nonce="%%NONCE%%">
 :root{font:16px system-ui;color:#fff;background:#0b1423;color-scheme:dark}*{box-sizing:border-box}body{max-width:980px;margin:auto;padding:17px}h1,h2{margin:.4em 0}.muted{color:#b7c5de}.stack{display:grid;gap:.7em;margin:.75em 0}.bill-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(82px,1fr));gap:.5em}.actions{display:flex;flex-wrap:wrap;gap:.6em;margin:.5em 0}section{padding:1em;background:#152238;border:1px solid #64729d;border-radius:14px;margin:.7em 0;min-width:0}label{display:grid;gap:.25em}button,input,select{font:inherit;padding:.53em;border:1px solid #9baed2;border-radius:8px;min-height:44px;max-width:100%}button,.print-link{background:#204577;color:#fff;cursor:pointer}.print-link{display:inline-flex;align-items:center;padding:.53em;border:1px solid #9baed2;border-radius:8px;min-height:44px}button:disabled{opacity:.5}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid orange;outline-offset:2px}input[readonly]{width:100%}strong{overflow-wrap:anywhere}.grid{display:grid;gap:1em;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr))}@media(max-width:480px){body{padding:10px}}
+
+.k-board{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.75rem;margin-top:.75rem;align-items:start}.k-lane{margin:0;padding:.7rem;min-width:0;background:#0d192b;border-color:#536486}.k-lane h3{margin:.05rem 0 .65rem;font-size:1.05rem}.k-lane .k-order{padding:.6rem;margin:0 0 .55rem;background:#192943;border-color:#566683}.k-lane .k-order:last-child{margin-bottom:0}.k-lane .k-order ul{margin:.55rem 0;padding-inline-start:1.15rem;overflow-wrap:anywhere}.k-lane .k-order button{width:100%}.k-lane p{margin:.45rem 0}@media(max-width:740px){.k-board{grid-template-columns:1fr}}.k-history .history-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:.6rem;padding:.7rem 0;border-bottom:1px solid #64729d}.history-row div{min-width:0}.history-row small{display:block;margin-top:.2rem}.history-row button{white-space:normal}.k-ticket{width:min(23rem,calc(100% - 24px));max-height:calc(100dvh - 24px);padding:1.25rem 1.4rem;border:0;border-radius:12px;background:#fff8e6;color:#231b16;box-shadow:0 18px 70px #0008;overflow:auto;color-scheme:light}.k-ticket::backdrop{background:#020618cc}.k-ticket h2{margin:0 0 .6rem}.k-ticket p{overflow-wrap:anywhere}.k-ticket ul{margin:1rem 0;padding:.65rem 0;list-style:none;border-block:1px dashed #735d4c}.k-ticket li{display:grid;grid-template-columns:2.7rem 1fr;padding:.35rem 0;overflow-wrap:anywhere}.k-ticket li span:first-child{font-weight:bold}.k-ticket button{width:100%;margin-top:.75rem;background:#432e23;border-color:#432e23}body:has(.k-ticket[open]){overflow:hidden}.k-lane .k-card-open{display:block;text-align:left;background:transparent;border-color:transparent;padding:.3rem .45rem}.k-lane .k-card-open:hover{background:#243754;border-color:#6c82a6}.k-card-open .k-card-items{display:grid;gap:.25rem;margin:.5rem 0;overflow-wrap:anywhere}.k-card-open .k-card-action{display:block;line-height:1.4;color:#b9dbff;text-decoration:underline;text-underline-offset:.14em;margin-top:.45rem}.k-ticket-active{width:min(39rem,calc(100% - 28px));padding:clamp(1.1rem,4vw,2rem);font-size:1.15rem}.k-ticket-active li{grid-template-columns:3.5rem minmax(0,1fr);font-size:1.25rem;line-height:1.4}.k-ticket-active h2{font-size:clamp(1.4rem,3vw,1.9rem);overflow-wrap:anywhere}.k-ticket-active p{margin:.58rem 0}.k-ticket-active .k-close{position:sticky;top:0;float:right;width:auto;margin:0 0 .5rem .75rem}@media(max-width:620px){.k-ticket-active{margin:0;width:100%;height:100dvh;max-width:none;max-height:none;border-radius:0}.k-ticket-active .k-close{top:0}}
 </style></head>
 <body><header><h1>Dvolada Local</h1><p class="muted">Piloto de operación compartida · solo datos ficticios</p></header><p id="notice" role="status" aria-live="polite"></p><main id="app"></main>
 <script nonce="%%NONCE%%">
 'use strict';
+const dvoladaCounterBellMp3 = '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';
+let dvoladaCounterBellBuffer, dvoladaCounterBellContext;
+async function playCounterBell(context,volume,stillEnabled=()=>true){
+ if(!context||context.state!=='running'||volume<=0)return;
+ if(dvoladaCounterBellContext!==context||!dvoladaCounterBellBuffer){
+  dvoladaCounterBellContext=context;
+  dvoladaCounterBellBuffer=context.decodeAudioData(Uint8Array.from(atob(dvoladaCounterBellMp3),c=>c.charCodeAt(0)).buffer);
+ }
+ let buffer;
+ try{buffer=await dvoladaCounterBellBuffer;}catch(error){dvoladaCounterBellBuffer=undefined;throw error;}
+ if(!stillEnabled()||context.state!=='running')return;
+ const strike=context.createBufferSource(),gain=context.createGain();
+ strike.buffer=buffer;gain.gain.value=Math.max(0,Math.min(1,volume));
+ strike.connect(gain);gain.connect(context.destination);
+ strike.onended=()=>{strike.disconnect();gain.disconnect()};
+ strike.start();
+}
+let kitchenBellContext;
+async function unlockKitchenBell(){
+ const Audio=window.AudioContext||window.webkitAudioContext;
+ if(!Audio)throw Error('El navegador no admite reproducción de sonido.');
+ kitchenBellContext ||= new Audio();
+ if(kitchenBellContext.state!=='running')await kitchenBellContext.resume();
+ return kitchenBellContext;
+}
 const $=id=>document.getElementById(id),app=$('app'),notice=$('notice');
 let viewer=null,epoch=0,working=false,currentView='';
 let basket=[],basketShift=null,basketDest='Para llevar',orderAttempt=null;
@@ -54,7 +81,7 @@ function showLogin(){
  epoch++;currentView='';basket=[];basketShift=null;basketDest='Para llevar';orderAttempt=null;app.replaceChildren();
  const sign=card('Entrar a tu negocio'),activation=card('Activar cuenta individual'),grid=make('div');grid.className='grid';
  for(const [box,path,caption] of [[sign,'login','Iniciar sesión'],[activation,'activate','Activar cuenta']]){
-  const [ul,u]=field('Usuario'),[pl,p]=field(path==='login'?'Código de acceso':'Código de activación','password');u.autocomplete='username';p.autocomplete=path==='login'?'current-password':'one-time-code';
+  const [ul,u]=field('Usuario'),[pl,p]=field(path==='login'?'Contraseña':'Código de activación','password');u.autocomplete='username';p.autocomplete=path==='login'?'current-password':'one-time-code';
   const form=make('form');form.className='stack';
   const submit=make('button',caption);submit.type='submit';form.append(ul,pl,submit);
   form.addEventListener('submit',e=>{e.preventDefault();void invoke(async()=>{
@@ -81,14 +108,25 @@ async function dashboard(view='inicio'){
  else if(view==='reporte')await report(target);
  else if(view==='comprobantes')await report(target,true);
  else await operation(target);
- if(mine===epoch)app.replaceChildren(target);
+ if(mine===epoch){
+  app.replaceChildren(target);
+  const history=target.querySelector('#kitchen-history');
+  if(history)void kitchenHistory(history).catch(e=>{
+   if(!history.isConnected||epoch!==mine)return;
+   if(e.status===401){viewer=null;showLogin();msg(e.message);return;}
+   const fallback=card('Historial de pedidos');
+   fallback.append(make('p','No se pudo cargar el historial.'),button('Volver a intentar',()=>kitchenHistory(history)));
+   history.replaceChildren(fallback);
+  });
+ }
 }
 async function team(target){
  const box=card('Cuentas del personal'),newBox=card('Crear empleado');
  const [ul,u]=field('Usuario nuevo'),[nl,n]=field('Nombre del empleado'),[rl,role]=select('Permiso',[['caja','Caja'],['cocina','Cocina']]);
- const fields=make('div');fields.className='stack';fields.append(ul,nl,rl,button('Crear cuenta',async()=>{
-  const x=await req('team',{user:u.value,label:n.value,role:role.value});
-  secret(newBox,'Activación de '+x.username,x.activation,()=>dashboard('personal'));
+ const [ml,method]=select('Tipo de acceso',[['password','Contraseña segura · acceso inmediato'],['activation','Código de activación · un solo uso']]);
+ const fields=make('div');fields.className='stack';fields.append(ul,nl,rl,ml,make('p','El sistema genera una contraseña distinta para cada persona y la muestra una sola vez.'),button('Crear cuenta',async()=>{
+  const x=await req('team',{user:u.value,label:n.value,role:role.value,method:method.value});
+  secret(newBox,(x.credential?'Contraseña de ':'Activación de ')+x.username,x.credential||x.activation,()=>dashboard('personal'));
  }));
  newBox.append(fields);
  for(const x of await req('team')){
@@ -223,6 +261,69 @@ function orderCard(shift,products){
  const fields=make('div');fields.className='stack';fields.append(pl,ql,add,dl,list,total,refresh,send);cardNode.append(fields);draw();
  return cardNode;
 }
+const kitchenDate=new Intl.DateTimeFormat('es-HN',{dateStyle:'short',timeStyle:'short',timeZone:'America/Tegucigalpa'});
+const kitchenTime=value=>kitchenDate.format(new Date(value*1000));
+const kitchenHistoryStatus={cobrado:'Finalizado',cancelado:'Cancelado'};
+const kitchenActiveStatus={pendiente:'Pendiente',preparando:'Preparando',listo:'Listo'};
+const kitchenOrderTag=id=>'#'+id.slice(0,8).toUpperCase();
+function kitchenTicket(order,opener,active=false){
+ const name=active?'Pedido':'Ticket',el=make('dialog'),header=make('h2',name+' '+kitchenOrderTag(order.id)),close=make('button','Cerrar '+name.toLowerCase());
+ el.className='k-ticket'+(active?' k-ticket-active':'');header.id='ticket-heading';el.setAttribute('aria-labelledby',header.id);close.type='button';close.autofocus=true;close.className='k-close';
+ const items=make('ul');
+ for(const {qty,label} of order.lines){
+  const line=make('li');line.append(make('span',qty+' ×'),make('span',label));items.append(line);
+ }
+ close.addEventListener('click',()=>el.close());
+ el.addEventListener('close',()=>{el.remove();if(opener.isConnected)opener.focus();},{once:true});
+ if(active)el.append(close);
+ el.append(header,make('p',order.destination+' · '+(active?kitchenActiveStatus:kitchenHistoryStatus)[order.status]),
+  make('p','Recibido: '+kitchenTime(order.created)));
+ if(Number.isFinite(order.changed))el.append(make('p','Último cambio: '+kitchenTime(order.changed)));
+ el.append(items);if(!active)el.append(close);
+ document.body.append(el);el.showModal();
+}
+function kitchenCardPreview(order){
+ const open=make('button'),info=make('strong',order.destination+' · '+order.status+' · '+kitchenOrderTag(order.id)),lines=make('span'),caption=make('span','Ver pedido');
+ open.type='button';open.className='k-card-open';lines.className='k-card-items';caption.className='k-card-action';
+ open.setAttribute('aria-label','Ver pedido '+kitchenOrderTag(order.id)+' de '+order.destination);
+ for(const {qty,label} of order.lines)lines.append(make('span',qty+' × '+label));
+ open.append(info,lines,caption);
+ open.addEventListener('click',()=>kitchenTicket(order,open,true));
+ return open;
+}
+async function kitchenHistory(box,requestedShift=null){
+ const summary=card('Historial de pedidos');summary.classList.add('k-history');
+ const params=new URLSearchParams(requestedShift?{shift:requestedShift}:{});
+ const initial=await req('kitchen/history?'+params);
+ const [shiftLabel,shiftInput]=select('Turno',initial.shifts.map(s=>[s.id,kitchenTime(s.opened)+(s.closed?' · Cerrado':' · Abierto')]));
+ const list=make('div');list.setAttribute('aria-live','polite');
+ const tools=make('div');tools.className='actions';
+ const refresh=button('Actualizar historial',()=>kitchenHistory(box,initial.shift));
+ const switchShift=button('Ver turno',()=>kitchenHistory(box,shiftInput.value));tools.append(switchShift,refresh);
+ const more=button('Ver más pedidos',async()=>{
+  const page=await req('kitchen/history?'+new URLSearchParams({shift:initial.shift,after:next}));
+  append(page);if(rows.size>previous)list.querySelectorAll('button')[previous]?.focus();previous=rows.size;
+ });
+ let next=null,previous=0;const rows=new Set();
+ function append(page){
+  for(const order of page.orders){
+   if(rows.has(order.id))continue;rows.add(order.id);
+   const row=make('div'),info=make('div'),time=make('small',kitchenTime(order.created)+' · '+kitchenHistoryStatus[order.status]);
+   row.className='history-row';time.className='muted';
+   const open=button('Ver ticket',async()=>kitchenTicket(await req('kitchen/history/'+order.id),open));
+   open.setAttribute('aria-label','Ver ticket '+kitchenOrderTag(order.id)+' de '+order.destination);
+   info.append(make('strong',order.destination+' · '+kitchenOrderTag(order.id)),time);
+   row.append(info,open);list.append(row);
+  }
+  next=page.next;more.hidden=!next;
+ }
+ summary.append(make('p','Pedidos finalizados o cancelados de los últimos 7 turnos.'));
+ if(initial.shift){shiftInput.value=initial.shift;summary.append(shiftLabel,tools);}
+ else summary.append(refresh);
+ if(!initial.orders.length)list.append(make('p','Todavía no hay pedidos finalizados ni cancelados en este turno.'));
+ append(initial);previous=rows.size;
+ summary.append(list,more);box.replaceChildren(summary);
+}
 async function operation(target){
  const kitchen=viewer.role==='cocina';
  const [orders,shift,products,expenses]=await Promise.all([req('orders'),kitchen?null:req('shift'),kitchen?[]:req('catalog'),kitchen?[]:req('shift/expenses')]);
@@ -239,21 +340,47 @@ async function operation(target){
   cash.append(f);target.append(cash);
  }
  const board=card(kitchen?'Comandas de cocina':'Pedidos del turno');board.append(button('Actualizar pedidos',()=>dashboard()));
+ const lanes=new Map();
+ if(kitchen){
+  board.append(button('Probar campana de mostrador',async()=>playCounterBell(await unlockKitchenBell(),.65)));
+  const credit=make('small','Campana: '),source=make('a','Bell, Counter, A.wav'),license=make('a','CC BY 4.0');source.href='https://freesound.org/people/InspectorJ/sounds/415510/';license.href='https://creativecommons.org/licenses/by/4.0/';for(const link of [source,license]){link.target='_blank';link.rel='noopener noreferrer';}credit.append(source,' de InspectorJ (Freesound), ',license,'; recortada y convertida a mono.');board.append(credit);
+  const group=make('div');group.className='k-board';
+  for(const [status,title] of [['pendiente','Pendientes'],['preparando','Preparando'],['listo','Listos']]){
+   const lane=make('section'),label=make('h3',title);
+   lane.className='k-lane';label.id='cocina-'+status;lane.setAttribute('aria-labelledby',label.id);lane.append(label);
+   lanes.set(status,lane);group.append(lane);
+  }
+  board.append(group);
+ }
  for(const x of orders){
-  const row=make('section');row.append(make('strong',x.destination+' · '+x.status));
-  const lines=make('ul');
-  for(const line of x.lines)lines.append(make('li',line.qty+' × '+line.label+(kitchen?'':' · '+money(line.unit*line.qty))));
-  row.append(lines);
-  if(!kitchen)row.append(make('p','Total: '+money(x.total)));
+  const row=make('section');
+  if(kitchen){row.className='k-order';row.append(kitchenCardPreview(x));}
+  else{
+   row.append(make('strong',x.destination+' · '+x.status));
+   const lines=make('ul');
+   for(const line of x.lines)lines.append(make('li',line.qty+' × '+line.label+' · '+money(line.unit*line.qty)));
+   row.append(lines,make('p','Total: '+money(x.total)));
+  }
   if((kitchen||viewer.role==='admin')&&['pendiente','preparando'].includes(x.status)){
-   const prepare=x.status==='pendiente';row.append(button(prepare?'Preparar pedido':'Marcar listo',async()=>{await req('orders/'+x.id+'/'+(prepare?'prepare':'ready'),{});await dashboard();}));
+   const prepare=x.status==='pendiente';row.append(button(prepare?'Preparar pedido':'Marcar listo',async()=>{const audio=prepare?null:unlockKitchenBell().catch(()=>null);await req('orders/'+x.id+'/'+(prepare?'prepare':'ready'),{});if(audio)void audio.then(context=>playCounterBell(context,.65)).catch(()=>{});await dashboard();}));
   }
   if(!kitchen&&x.status==='pendiente')row.append(button('Cancelar pedido',async()=>{if(confirm('¿Cancelar antes de preparar?')){await req('orders/'+x.id+'/cancel',{});await dashboard();}}));
   if(!kitchen&&x.status==='listo')paymentFields(x,row);
-  board.append(row);
+  (kitchen?lanes.get(x.status):board).append(row);
  }
- if(!orders.length)board.append(make('p','No hay pedidos pendientes.'));
+ if(kitchen){
+  for(const lane of lanes.values()){
+   if(lane.childElementCount===1){
+    const hint=make('p','Sin pedidos');hint.className='muted';lane.append(hint);
+   }
+  }
+ }else if(!orders.length)board.append(make('p','No hay pedidos pendientes.'));
  target.append(board);
+ if(kitchen){
+  const history=make('div');history.id='kitchen-history';
+  const pending=card('Historial de pedidos'),hint=make('p','Cargando historial…');hint.setAttribute('role','status');
+  pending.append(hint);history.append(pending);target.append(history);
+ }
 }
 void invoke(async()=>{try{viewer=await req('me');await dashboard();}catch(e){showLogin();if(e.status!==401)throw e;}});
 </script></body></html>

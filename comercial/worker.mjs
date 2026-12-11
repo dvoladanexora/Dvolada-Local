@@ -145,13 +145,14 @@ export function buildCommercial(html,renderThermal=null){
    if(r.method==='GET')return data((await sql('SELECT id,username,label,role,active,pending,expires FROM employees ORDER BY username LIMIT 250').all()).results);
    const d=await body(r),user=parse(d?.user,32).toLowerCase(),label=parse(d?.label,80),role=d?.role;
    if(!handle.test(user)||!safe(label,80)||!['caja','cocina'].includes(role))return invalid();
-   const activation=random(24),emp=crypto.randomUUID(),expiry=now+86400;
+   if(d?.method!==undefined&&!['password','activation'].includes(d.method))return invalid();
+   const direct=d?.method==='password',credential=random(24),emp=crypto.randomUUID(),expiry=direct?null:now+86400;
    const ops=await db.batch([
-    sql('INSERT OR IGNORE INTO employees(id,username,label,role,verifier,pending,expires) SELECT ?,?,?,?,?,1,? WHERE (SELECT COUNT(*) FROM employees)<250',emp,user,label,role,await hash(activation),expiry),
+    sql('INSERT OR IGNORE INTO employees(id,username,label,role,verifier,pending,expires) SELECT ?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM employees)<250',emp,user,label,role,await hash(credential),direct?0:1,expiry),
     sql("INSERT INTO audit(at,actor,kind,subject) SELECT ?,?,'cuenta.creada',id FROM employees WHERE id=?",now,actor.id,emp)
    ]);
    if(!changes(ops[0]))return collide();
-   return data({username:user,activation,expires:expiry},201);
+   return data(direct?{username:user,credential}:{username:user,activation:credential,expires:expiry},201);
   }
   const account=p.match(/^\/api\/team\/([0-9a-f-]{36})\/(disable|reset)$/);
   if(account&&r.method==='POST'){
@@ -212,11 +213,43 @@ export function buildCommercial(html,renderThermal=null){
     AND NOT EXISTS(SELECT 1 FROM orders WHERE shift=shifts.id AND status NOT IN ('cobrado','cancelado'))`,now,actor.id,count.total,d.expected,count.detail,d.shift,d.expected,d.revision).run();
    return changes(result)?data({ok:true,id:d.shift},200):collide();
   }
+  // Kitchen history never reads costs, payment methods, or customer details.
+  // Reuse the shift/status/date index and fetch each finished status separately
+  // so LIMIT can stop the scans before combining the two short result sets.
+  const historyShifts='SELECT id,opened,closed FROM shifts ORDER BY rowid DESC LIMIT 7';
+  if(p==='/api/kitchen/history'&&r.method==='GET'){
+   if(!allow(actor,'admin','cocina'))return blocked();
+   const selected=u.searchParams.get('shift'),after=u.searchParams.get('after');
+   const cursor=after?.match(/^([0-9]{1,12}):([0-9]{1,15})$/);
+   if((selected!==null&&!id.test(selected))||(after!==null&&(!selected||!cursor)))return invalid();
+   const shifts=(await sql(historyShifts).all()).results;
+   const shift=selected?shifts.find(s=>s.id===selected):shifts[0];
+   if(selected&&!shift)return bad(404,'Ese turno ya no aparece en el historial reciente.');
+   if(!shift)return data({shifts,shift:null,orders:[],next:null});
+   const found=await db.batch(['cobrado','cancelado'].map(status=>sql(
+    'SELECT rowid,id,destination,status,created FROM orders WHERE shift=? AND status=?'+
+    (cursor?' AND created<=? AND (created<? OR (created=? AND rowid>?))':'')+
+    ' ORDER BY created DESC,rowid ASC LIMIT 21',shift.id,status,...(cursor?[Number(cursor[1]),Number(cursor[1]),Number(cursor[1]),Number(cursor[2])]:[]))));
+   const rows=found.flatMap(x=>x.results).sort((a,b)=>b.created-a.created||a.rowid-b.rowid);
+   const orders=rows.slice(0,20),last=orders.at(-1);
+   return data({shifts,shift:shift.id,orders:orders.map(({rowid,...rest})=>rest),next:rows.length>20?last.created+':'+last.rowid:null});
+  }
+  const historyOrder=p.match(/^\/api\/kitchen\/history\/([0-9a-f-]{36})$/);
+  if(historyOrder&&r.method==='GET'){
+   if(!allow(actor,'admin','cocina'))return blocked();
+   const rows=(await sql(`SELECT o.id,o.destination,o.status,o.created,o.changed,i.label,i.qty
+    FROM orders o JOIN order_items i ON i.order_id=o.id WHERE o.id=?
+    AND o.shift IN (SELECT id FROM (${historyShifts})) AND o.status IN ('cobrado','cancelado')
+    ORDER BY i.position`,historyOrder[1]).all()).results;
+   if(!rows.length)return bad(404,'Pedido no encontrado en el historial reciente.');
+   const {id:orderId,destination,status,created,changed}=rows[0];
+   return data({id:orderId,destination,status,created,changed,lines:rows.map(({label,qty})=>({label,qty}))});
+  }
   if(p==='/api/orders'){
    if(r.method==='GET'){
     // Return one bounded list and one batched line join; no price fields in kitchen responses.
     const kitchen=actor.role==='cocina';
-    const headerFields=kitchen?'id,destination,status,created':'id,destination,status,created,total';
+    const headerFields=kitchen?'id,destination,status,created,changed':'id,destination,status,created,total';
     const lineFields=kitchen?'i.order_id,i.label,i.qty':'i.order_id,i.label,i.qty,i.unit';
     const live=`SELECT ${headerFields} FROM orders WHERE shift=(SELECT id FROM shifts WHERE closed IS NULL)
      AND status IN ('pendiente','preparando','listo') ORDER BY created DESC,id LIMIT 150`;

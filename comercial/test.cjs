@@ -42,6 +42,16 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
   const adminB=session(await send(eB,'login',{user:'adminnex',credential:ownerSecret}));
   assert.equal((await send(eB,'me',undefined,adminB).then(r=>r.json())).restaurant,'Restaurante ficticio B');
   assert.equal((await base('team',{user:'otra-admin',label:'Escalada',role:'admin'},admin)).status,422);
+  const createDirect=await base('team',{user:'cocina-directa',label:'Cocina directa ficticia',role:'cocina',method:'password'},admin);
+  assert.equal(createDirect.status,201);
+  const direct=await createDirect.json();
+  assert.match(direct.credential,/^[a-f0-9]{48}$/);assert.equal(direct.activation,undefined);
+  const activeLogin=await base('login',{user:direct.username,credential:direct.credential});assert.equal(activeLogin.status,200);
+  assert.equal((await base('activate',{user:direct.username,credential:direct.credential})).status,401);
+  const rows=await (await base('team',undefined,admin)).json();
+  assert.equal(JSON.stringify(rows).includes(direct.credential),false);
+  const savedDirect=await A.prepare('SELECT verifier,pending FROM employees WHERE username=?').bind(direct.username).first();
+  assert.equal(savedDirect.pending,0);assert.equal(savedDirect.verifier,createHash('sha256').update(direct.credential).digest('hex'));
   const normal=async(user,role)=>await (await base('team',{user,label:user,role},admin)).json();
   const ca=await normal('caja.qa','caja'),co=await normal('cocina.qa','cocina');
   const second=await normal('caja.otra','caja'),otherCash=session(await login(second.username,await act(second)));
@@ -78,6 +88,24 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
   assert.equal((await base('orders/'+order+'/pay',{...mixed,op:randomUUID(),parts:{cash:6000,card:3000,transfer:2000}},cash)).status,422);
   const pays=await Promise.all([randomUUID(),randomUUID()].map(op=>base('orders/'+order+'/pay',{...mixed,op},cash)));
   assert.deepEqual(pays.map(x=>x.status).sort(),[201,409]);
+  const history='kitchen/history';
+  assert.equal((await base(history)).status,401);
+  assert.equal((await base(history,undefined,cash)).status,403);
+  assert.equal((await base(history+'/'+order,undefined,cash)).status,403);
+  assert.equal((await send(eB,history+'/'+order,undefined,adminB)).status,404);
+  assert.equal((await base(history+'?shift=noisy',undefined,chef)).status,422);
+  assert.equal((await base(history+'?after=12:3',undefined,chef)).status,422);
+  const canceled=randomUUID();
+  assert.equal((await base('orders',{op:canceled,lines:[{product:'baleada',qty:2}],destination:'Patio de pruebas',expected:12000},cash)).status,201);
+  assert.equal((await base(history+'/'+canceled,undefined,chef)).status,404);
+  assert.equal((await base('orders/'+canceled+'/cancel',{},cash)).status,200);
+  const firstHist=await (await base(history,undefined,chef)).json();
+  assert.equal(firstHist.shift,active.id);
+  assert.deepEqual(new Set(firstHist.orders.map(o=>o.status)),new Set(['cobrado','cancelado']));
+  assert.deepEqual(Object.keys(firstHist.orders[0]).sort(),['created','destination','id','status']);
+  const historyTicket=await (await base(history+'/'+order,undefined,chef)).json();
+  assert.deepEqual(Object.keys(historyTicket).sort(),['changed','created','destination','id','lines','status']);
+  assert.deepEqual(historyTicket.lines,[{label:'Baleada ficticia',qty:1},{label:'Jugo ficticio',qty:2}]);
   const beforeExpenses=await (await base('shift',undefined,cash)).json();
   assert.deepEqual([beforeExpenses.expected,beforeExpenses.cash,beforeExpenses.card,beforeExpenses.transfer,beforeExpenses.revision],[17000,7000,3000,2000,1]);
   assert.equal((await base('shift/expenses',undefined,chef)).status,403);
@@ -109,6 +137,21 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
   const badWidth=await print(receiptPath.replace('=58','=999'),cash);assert.equal(badWidth.status,422);
 
   const alternate=randomUUID();assert.equal((await base('shift',{op:alternate,opening:150000},cash)).status,201);
+  assert.equal((await (await base(history,undefined,chef)).json()).shift,alternate);
+  assert.equal((await (await base(history+'?shift='+active.id,undefined,chef)).json()).orders.length,2);
+  // 44 tied timestamps across both statuses exercise the cursor's stable second key.
+  const fixtureTime=firstHist.orders[0].created-10;
+  const fixtures=Array.from({length:44},(_,i)=>[randomUUID(),i%2===0?'cobrado':'cancelado']);
+  const inserts=fixtures.map(([id,status])=>A.prepare(
+    'INSERT INTO orders(id,shift,created,created_by,total,request_hash,write_nonce,destination,status,changed_by,changed) VALUES(?,?,?,?,?,?,?,?,?,?,?)'
+  ).bind(id,active.id,fixtureTime,idA,6000,'fixture',randomUUID(),'Mesa sintética',status,idA,fixtureTime));
+  await A.batch(inserts);
+  let next=null;const ids=[];for(let i=0;i<3;i++){
+   const val=await (await base(history+'?shift='+active.id+(next?'&after='+encodeURIComponent(next):''),undefined,chef)).json();
+   assert.equal(val.orders.length,[20,20,6][i]);ids.push(...val.orders.map(x=>x.id));next=val.next;
+  }
+  assert.equal(next,null);assert.equal(new Set(ids).size,46);
+  assert.ok(fixtures.every(([id])=>ids.includes(id)));
   const race=await Promise.all([randomUUID(),randomUUID()].map(op=>base('shift/expenses',{...expense,shift:alternate,op,amount:100000},cash)));
   assert.deepEqual(race.map(x=>x.status).sort(),[201,409]);
   assert.equal((await base('shift/close',{shift:alternate,expected:50000,counted:50000,revision:1},cash)).status,200);
@@ -117,18 +160,19 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
   assert.equal((await base('orders',undefined,chef)).status,401);
   const reset=await (await base('team/'+emp.id+'/reset',{},admin)).json();
   assert.equal((await login(co.username,chefCode)).status,401);
-  assert.equal((await login(co.username,await act(reset))).status,200);
+  const newChefCode=await act(reset);assert.equal((await login(co.username,newChefCode)).status,200);
   const audit=(await A.prepare('SELECT kind FROM audit ORDER BY seq').all()).results.map(x=>x.kind);assert.equal(audit.filter(x=>x==='cobro.registrado').length,1);assert.ok(audit.includes('cuenta.bloqueada'));
   b=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox','--disable-dev-shm-usage','--no-zygote','--single-process']});
   const p=await b.newPage({viewport:{width:390,height:850},ignoreHTTPSErrors:true});p.setDefaultTimeout(6000);
+  await p.addInitScript(()=>{window.counterBellPlayed=[];const a=AudioBufferSourceNode.prototype.start;AudioBufferSourceNode.prototype.start=function(...x){window.counterBellPlayed.push(this.buffer?.duration??0);return a.apply(this,x)}});
   const errs=[];p.on('pageerror',e=>errs.push(e.message));p.on('dialog',d=>d.accept());await p.goto(origin);
   const form=p.locator('form').first();
-  await form.getByLabel('Usuario',{exact:true}).fill('adminnex');await form.getByLabel('Código de acceso').fill(ownerSecret);
+  await form.getByLabel('Usuario',{exact:true}).fill('adminnex');await form.getByLabel('Contraseña').fill(ownerSecret);
   await form.getByRole('button',{name:'Iniciar sesión',exact:true}).click();
   await p.getByRole('heading',{name:'Restaurante ficticio A'}).waitFor();assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),390);
   await p.getByRole('button',{name:'Personal',exact:true}).click();
   await p.getByRole('heading',{name:'Crear empleado'}).waitFor();
-  await p.getByLabel('Usuario nuevo').fill('turno.qa');await p.getByLabel('Nombre del empleado').fill('Turno ficticio');
+  await p.getByLabel('Usuario nuevo').fill('turno.qa');await p.getByLabel('Nombre del empleado').fill('Turno ficticio');await p.getByLabel('Tipo de acceso').selectOption('activation');
   await p.getByRole('button',{name:'Crear cuenta',exact:true}).click();
   await p.getByRole('heading',{name:'Activación de turno.qa'}).waitFor();
   const one=await p.getByLabel('Código visible una sola vez').inputValue();assert.match(one,/^[0-9a-f]{48}$/);
@@ -142,7 +186,7 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
   await p.getByRole('heading',{name:'Tu nuevo código de acceso'}).waitFor();
   const permanent=await p.getByLabel('Código visible una sola vez').inputValue();
   await p.getByRole('button',{name:'Continuar'}).click();
-  await form.getByLabel('Usuario',{exact:true}).fill('turno.qa');await form.getByLabel('Código de acceso').fill(permanent);
+  await form.getByLabel('Usuario',{exact:true}).fill('turno.qa');await form.getByLabel('Contraseña').fill(permanent);
   await form.getByRole('button',{name:'Iniciar sesión',exact:true}).click();
   await p.getByRole('heading',{name:'Caja cerrada'}).waitFor();assert.equal(await p.getByRole('button',{name:'Personal',exact:true}).count(),0);
   await p.getByLabel('Fondo inicial (L)',{exact:true}).fill('1550');
@@ -201,8 +245,78 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
    fs.copyFileSync(closeFile,path.join(process.env.DL_PDF_QA_DIR,'cierre58.pdf'));
    fs.copyFileSync(receiptFile,path.join(process.env.DL_PDF_QA_DIR,'recibo80.pdf'));
   }
+  await p.getByRole('button',{name:'Cerrar sesión',exact:true}).click();
+  await form.getByLabel('Usuario',{exact:true}).fill(co.username);
+  await form.getByLabel('Contraseña').fill(newChefCode);
+  await form.getByRole('button',{name:'Iniciar sesión',exact:true}).click();
+  await p.getByLabel('Turno',{exact:true}).waitFor();
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),390);
+  const opened=p.getByRole('button',{name:/Ver ticket .*Para llevar/});
+  await opened.click();
+  const modal=p.getByRole('dialog');await modal.waitFor();
+  await modal.getByText('Baleada ficticia',{exact:true}).waitFor();
+  await modal.getByText('Jugo con precio nuevo',{exact:true}).waitFor();
+  assert.doesNotMatch(await modal.innerText(),/L 100|Mixto/);
+  assert.equal(await p.evaluate(()=>getComputedStyle(document.body).overflow),'hidden');
+  await p.keyboard.press('Escape');await modal.waitFor({state:'detached'});
+  assert.equal(await opened.evaluate(e=>e===document.activeElement),true);
+  await opened.click();await modal.getByRole('button',{name:'Cerrar ticket'}).click();
+  await modal.waitFor({state:'detached'});
+  await p.getByLabel('Turno',{exact:true}).selectOption(active.id);
+  await p.getByRole('button',{name:'Ver turno',exact:true}).click();
+  await p.getByRole('button',{name:/Ver ticket .*Mesa 7/}).waitFor();
+  await p.getByRole('button',{name:'Ver más pedidos',exact:true}).click();
+  await p.waitForFunction(()=>document.querySelectorAll('.history-row').length===40);
+  await p.getByRole('button',{name:'Ver más pedidos',exact:true}).click();
+  await p.waitForFunction(()=>document.querySelectorAll('.history-row').length===46);
+  assert.equal(await p.getByRole('button',{name:'Ver más pedidos',exact:true}).isVisible(),false);
+  await p.getByRole('button',{name:'Probar campana de mostrador',exact:true}).click();
+  await p.waitForFunction(()=>window.counterBellPlayed.some(x=>x>1&&x<2));
+  const lastOpen=randomUUID(),lastOrder=randomUUID();
+  assert.equal((await base('shift',{op:lastOpen,opening:0},cash)).status,201);
+  assert.equal((await base('orders',{op:lastOrder,lines:[{product:'baleada',qty:3},{product:'jugo',qty:2}],destination:'Mesa nueva',expected:26000},cash)).status,201);
+  await p.getByRole('button',{name:'Actualizar pedidos',exact:true}).click();
+  const pending=p.getByRole('region',{name:'Pendientes',exact:true}),preparing=p.getByRole('region',{name:'Preparando',exact:true}),ready=p.getByRole('region',{name:'Listos',exact:true});
+  const tag=lastOrder.slice(0,8).toUpperCase();
+  await pending.getByText('Mesa nueva · pendiente · #'+tag,{exact:true}).waitFor();
+  assert.deepEqual(await p.locator('.k-lane h3').allTextContents(),['Pendientes','Preparando','Listos']);
+  assert.ok(await p.locator('.k-board').evaluate(board=>!!(board.compareDocumentPosition(document.querySelector('#kitchen-history'))&Node.DOCUMENT_POSITION_FOLLOWING)));
+  const activeRequests=[];p.on('request',r=>{if(new URL(r.url()).pathname.startsWith('/api/orders'))activeRequests.push(r.method());});
+  async function activeTicket(lane,status,desktop=false){
+   const before=activeRequests.length,open=lane.getByRole('button',{name:'Ver pedido #'+tag+' de Mesa nueva',exact:true});
+   if(status==='Pendiente')await open.getByText('3 × Baleada ficticia',{exact:true}).click(); // click the card body itself
+   else if(status==='Preparando'){await open.focus();await p.keyboard.press('Enter');}
+   else await open.getByText('Ver pedido',{exact:true}).click();
+   await modal.getByRole('heading',{name:'Pedido #'+tag,exact:true}).waitFor();
+   await modal.getByText('Mesa nueva · '+status,{exact:true}).waitFor();
+   assert.deepEqual(await modal.locator('li').allTextContents(),['3 ×Baleada ficticia','2 ×Jugo con precio nuevo']);
+   assert.match(await modal.innerText(),/Recibido:.*Último cambio:/s);
+   assert.doesNotMatch(await modal.innerText(),/L 260|Mixto/);
+   const size=await modal.boundingBox();assert.ok(desktop?size.width>=550&&size.width<1150:size.width===390&&size.height===850);
+   assert.equal(await p.evaluate(()=>getComputedStyle(document.body).overflow),'hidden');
+   if(status==='Preparando')await modal.getByRole('button',{name:'Cerrar pedido',exact:true}).click();
+   else await p.keyboard.press('Escape');
+   await modal.waitFor({state:'detached'});
+   assert.equal(await open.evaluate(e=>e===document.activeElement),true);
+   assert.equal(activeRequests.length,before,'opening details must not read or mutate an order');
+  }
+  await activeTicket(pending,'Pendiente');
+  await pending.getByRole('button',{name:'Preparar pedido',exact:true}).click();
+  await preparing.getByText('Mesa nueva · preparando · #'+tag,{exact:true}).waitFor();
+  await activeTicket(preparing,'Preparando');
+  const bellCount=await p.evaluate(()=>window.counterBellPlayed.length);
+  await preparing.getByRole('button',{name:'Marcar listo',exact:true}).click();
+  await p.waitForFunction(i=>window.counterBellPlayed.length===i+1,bellCount);
+  await ready.getByText('Mesa nueva · listo · #'+tag,{exact:true}).waitFor();
+  await activeTicket(ready,'Listo');
+  await pending.getByText('Sin pedidos',{exact:true}).waitFor();
+  await preparing.getByText('Sin pedidos',{exact:true}).waitFor();
+  assert.equal(await p.locator('.k-board').evaluate(board=>getComputedStyle(board).gridTemplateColumns.split(' ').length),1);
+  await p.setViewportSize({width:1150,height:850});
+  assert.equal(await p.locator('.k-board').evaluate(board=>getComputedStyle(board).gridTemplateColumns.split(' ').length),3);
+  await activeTicket(ready,'Listo',true);
   assert.deepEqual(errs,[]);
 
-  console.log('PASS 2 D1 and mobile Chromium: accounts, single-use and revocation, separate databases, cashier/kitchen/admin, server prices, multi-item order and receipt, immutable prices, mixed payment, race-free expenses, denominations, cash close, authorized 58/80 mm PDFs, audit.');
+  console.log('PASS 2 D1 and mobile Chromium: accounts, single-use and revocation, separate databases, cashier/kitchen/admin, server prices, multi-item order and receipt, immutable prices, mixed payment, race-free expenses, denominations, cash close, authorized 58/80 mm PDFs, kitchen history cursor and ticket, audit.');
  }finally{if(b)await b.close();server.close();await dbs.dispose();fs.rmSync(tmp,{recursive:true,force:true});}
 })().catch(e=>{console.error(e);process.exitCode=1;});
