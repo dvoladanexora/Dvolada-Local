@@ -2,7 +2,8 @@ PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS installation(
   singleton INTEGER PRIMARY KEY CHECK(singleton=1),
   slug TEXT NOT NULL UNIQUE,
-  label TEXT NOT NULL
+  label TEXT NOT NULL,
+  schema_version INTEGER NOT NULL DEFAULT 2 CHECK(schema_version=2)
 );
 CREATE TABLE IF NOT EXISTS employees(
   id TEXT PRIMARY KEY,
@@ -36,7 +37,15 @@ CREATE TABLE IF NOT EXISTS shifts(
   closed INTEGER,
   closed_by TEXT REFERENCES employees(id),
   counted INTEGER,
-  expected INTEGER
+  expected INTEGER,
+  closed_cash INTEGER,
+  closed_card INTEGER,
+  closed_transfer INTEGER,
+  closed_expenses INTEGER,
+  count_detail TEXT,
+  CHECK((closed IS NULL AND closed_by IS NULL AND counted IS NULL AND expected IS NULL AND closed_cash IS NULL AND closed_card IS NULL AND closed_transfer IS NULL AND closed_expenses IS NULL)
+      OR (closed IS NOT NULL AND closed_by IS NOT NULL AND counted IS NOT NULL AND expected IS NOT NULL AND closed_cash IS NOT NULL AND closed_card IS NOT NULL AND closed_transfer IS NOT NULL AND closed_expenses IS NOT NULL
+          AND expected=opening+closed_cash-closed_expenses AND expected>=0 AND counted>=0))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS only_one_open_shift ON shifts((1)) WHERE closed IS NULL;
 CREATE TABLE IF NOT EXISTS orders(
@@ -61,9 +70,27 @@ CREATE TABLE IF NOT EXISTS receipts(
   cashier TEXT NOT NULL REFERENCES employees(id),
   created INTEGER NOT NULL,
   amount INTEGER NOT NULL CHECK(amount>0),
-  method TEXT NOT NULL CHECK(method IN ('efectivo','tarjeta','transferencia'))
+  method TEXT NOT NULL CHECK(method IN ('efectivo','tarjeta','transferencia','mixto')),
+  cash_amount INTEGER NOT NULL CHECK(cash_amount>=0),
+  card_amount INTEGER NOT NULL CHECK(card_amount>=0),
+  transfer_amount INTEGER NOT NULL CHECK(transfer_amount>=0),
+  CHECK(amount=cash_amount+card_amount+transfer_amount),
+  CHECK((method='efectivo' AND cash_amount=amount)
+    OR (method='tarjeta' AND card_amount=amount)
+    OR (method='transferencia' AND transfer_amount=amount)
+    OR (method='mixto' AND (cash_amount>0)+(card_amount>0)+(transfer_amount>0)>=2))
 );
 CREATE INDEX IF NOT EXISTS receipts_shift_method ON receipts(shift_id,method);
+CREATE TABLE IF NOT EXISTS shift_expenses(
+  id TEXT PRIMARY KEY,
+  shift_id TEXT NOT NULL REFERENCES shifts(id),
+  employee TEXT NOT NULL REFERENCES employees(id),
+  created INTEGER NOT NULL,
+  amount INTEGER NOT NULL CHECK(amount>0),
+  category TEXT NOT NULL CHECK(category IN ('compra','pago','otro')),
+  note TEXT NOT NULL CHECK(length(note) BETWEEN 1 AND 160)
+);
+CREATE INDEX IF NOT EXISTS expenses_by_shift ON shift_expenses(shift_id,created DESC);
 CREATE TABLE IF NOT EXISTS audit(
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   at INTEGER NOT NULL,
@@ -86,4 +113,7 @@ END;
 CREATE TRIGGER IF NOT EXISTS receipt_posted AFTER INSERT ON receipts BEGIN
  UPDATE orders SET status='cobrado',changed_by=new.cashier,changed=new.created WHERE id=new.order_id;
  INSERT INTO audit(at,actor,kind,subject) VALUES(new.created,new.cashier,'cobro.registrado',new.order_id);
+END;
+CREATE TRIGGER IF NOT EXISTS expense_saved AFTER INSERT ON shift_expenses BEGIN
+ INSERT INTO audit(at,actor,kind,subject) VALUES(new.created,new.employee,'caja.egreso',new.id);
 END;

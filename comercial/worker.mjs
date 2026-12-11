@@ -8,6 +8,35 @@ const allow=(s,...roles)=>roles.includes(s.role);
 const parse=(x,max)=>typeof x==='string'?x.trim().slice(0,max+1):'';
 const safe=(x,max)=>typeof x==='string'&&x.length>=1&&x.length<=max&&!/[\x00-\x1f\x7f]/.test(x);
 const cents=x=>Number.isSafeInteger(x)&&x>=0&&x<=1e9;
+const methods=['efectivo','tarjeta','transferencia'], denominations=[1,2,5,10,20,50,100,200,500];
+const fieldByMethod={efectivo:'cash',tarjeta:'card',transferencia:'transfer'};
+function payment(d){
+ if(!d||!cents(d.amount)||d.amount===0)return null;
+ if(methods.includes(d.method))return methods.map(m=>m===d.method?d.amount:0);
+ if(d.method!=='mixto'||!d.parts||Object.keys(d.parts).length!==3)return null;
+ const values=methods.map(m=>d.parts[fieldByMethod[m]]);
+ return values.every(cents)&&values.filter(v=>v>0).length>=2&&values.reduce((a,v)=>a+v,0)===d.amount?values:null;
+}
+function countBills(d){
+ if(!d||!cents(d.counted))return null;
+ if(d.bills===undefined)return {total:d.counted,detail:null};
+ if(!d.bills||typeof d.bills!=='object'||Object.keys(d.bills).length!==denominations.length)return null;
+ let total=0;const clean={};
+ for(const v of denominations){
+  const n=d.bills[v];if(!Number.isInteger(n)||n<0||n>10000)return null;
+  clean[v]=n;total+=v*n*100;
+ }
+ return cents(total)&&total===d.counted?{total,detail:JSON.stringify(clean)}:null;
+}
+const aggregate=`WITH cash_moves AS (
+ SELECT COUNT(*) AS rc,COALESCE(SUM(cash_amount),0) AS cash,COALESCE(SUM(card_amount),0) AS card,COALESCE(SUM(transfer_amount),0) AS transfer
+ FROM receipts WHERE shift_id=(SELECT id FROM shifts WHERE closed IS NULL)
+ ), expense_moves AS (
+ SELECT COUNT(*) AS ec,COALESCE(SUM(amount),0) AS expenses FROM shift_expenses WHERE shift_id=(SELECT id FROM shifts WHERE closed IS NULL)
+ ), till AS (
+ SELECT s.id,s.opening,s.opened,c.cash,c.card,c.transfer,e.expenses,c.rc+e.ec AS revision,s.opening+c.cash-e.expenses AS expected
+ FROM shifts s CROSS JOIN cash_moves c CROSS JOIN expense_moves e WHERE s.closed IS NULL
+ ) `;
 const cookie=(v,n=life)=>C+'='+v+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+n;
 const raw=r=>{const a=(r.headers.get('Cookie')||'').split(';').map(v=>v.trim()).filter(v=>v.startsWith(C+'='));return a.length===1&&/^[0-9a-f]{64}$/.test(a[0].slice(C.length+1))?a[0].slice(C.length+1):null;};
 const common={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'same-origin','Cross-Origin-Resource-Policy':'same-origin','X-Frame-Options':'DENY'};
@@ -32,7 +61,7 @@ function page(html){
  const nonce=random(18);
  return new Response(html.replaceAll('%%NONCE%%',nonce),{headers:{...common,'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':`default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; img-src 'self' data:`}});
 }
-export function buildCommercial(html){
+export function buildCommercial(html,renderThermal=null){
  return {async fetch(r,e){
  const now=stamp(),u=new URL(r.url),p=u.pathname,db=e.LOCAL_DB;
  if(!db||!e.LOCAL_LOGIN_LIMIT||!clinic.test(e.LOCAL_INSTALLATION||''))return bad(503,'Instalación no configurada.');
@@ -40,10 +69,10 @@ export function buildCommercial(html){
  if(r.method==='POST'&&r.headers.get('Origin')!==u.origin)return blocked();
  const sql=(s,...args)=>db.prepare(s).bind(...args);
  try{
-  const configured=await sql('SELECT label FROM installation WHERE singleton=1 AND slug=?',e.LOCAL_INSTALLATION).first();
+  const configured=await sql('SELECT label FROM installation WHERE singleton=1 AND slug=? AND schema_version=2',e.LOCAL_INSTALLATION).first();
   if(!configured)return bad(503,'El almacenamiento no corresponde a este negocio.');
   if(p==='/'&&r.method==='GET')return page(html);
-  if(!p.startsWith('/api/'))return bad(404,'Ruta no disponible.');
+  if(!p.startsWith('/api/')&&!p.startsWith('/impresion/'))return bad(404,'Ruta no disponible.');
   const login=p==='/api/login',activate=p==='/api/activate';
   if((login||activate)&&r.method==='POST'){
    const allowed=await e.LOCAL_LOGIN_LIMIT.limit({key:e.LOCAL_INSTALLATION+':'+(r.headers.get('CF-Connecting-IP')||'local')});
@@ -76,6 +105,24 @@ export function buildCommercial(html){
   if(p==='/api/logout'&&r.method==='POST'){
    await sql('DELETE FROM sessions WHERE digest=?',digest).run();
    return data({ok:true},200,{'Set-Cookie':cookie('',0)});
+  }
+  const printable=p.match(/^\/impresion\/(recibo|cierre)\/([0-9a-f-]{36})$/);
+  if(printable&&r.method==='GET'){
+   if(!allow(actor,'admin','caja'))return blocked();
+   const [,kind,docId]=printable,paper=u.searchParams.get('papel')||'80';
+   if(paper!=='58'&&paper!=='80')return invalid();
+   if(!renderThermal)return bad(503,'Impresión no habilitada.');
+   if(kind==='recibo'){
+    const receipt=await sql(`SELECT r.id,r.order_id,r.shift_id,r.created,r.amount,r.method,r.cash_amount,r.card_amount,r.transfer_amount,
+      e.label AS cashier,o.label,o.unit,o.qty,o.destination FROM receipts r JOIN employees e ON e.id=r.cashier JOIN orders o ON o.id=r.order_id WHERE r.id=? AND (?='admin' OR r.cashier=?)`,docId,actor.role,actor.id).first();
+    if(!receipt)return bad(404,'Comprobante no disponible.');
+    return page(renderThermal(kind,{restaurant:configured.label,receipt},Number(paper)));
+   }
+   const shift=await sql(`SELECT s.id,s.opened,s.opening,s.closed,s.counted,s.expected,s.closed_cash,s.closed_card,s.closed_transfer,s.closed_expenses,s.count_detail,
+     e.label AS cashier FROM shifts s JOIN employees e ON e.id=s.closed_by WHERE s.id=? AND s.closed IS NOT NULL AND (?='admin' OR s.closed_by=?)`,docId,actor.role,actor.id).first();
+   if(!shift)return bad(404,'Cierre no disponible.');
+   const expenses=(await sql(`SELECT x.amount,x.category,x.note FROM shift_expenses x WHERE x.shift_id=? ORDER BY x.created,x.id LIMIT 100`,docId).all()).results;
+   return page(renderThermal(kind,{restaurant:configured.label,shift,expenses},Number(paper)));
   }
   if(p==='/api/me'&&r.method==='GET')return data({label:actor.label,role:actor.role,restaurant:configured.label});
   if(p==='/api/team'){
@@ -124,18 +171,31 @@ export function buildCommercial(html){
   }
   if(p==='/api/shift'){
    if(!allow(actor,'admin','caja'))return blocked();
-   if(r.method==='GET')return data(await sql(`SELECT s.id,s.opening,s.opened,s.opening+COALESCE((SELECT SUM(amount) FROM receipts WHERE shift_id=s.id AND method='efectivo'),0) AS expected FROM shifts s WHERE s.closed IS NULL`).first());
+   if(r.method==='GET')return data(await sql(aggregate+'SELECT * FROM till').first());
    const d=await body(r);if(!requested(d)||!cents(d.opening))return invalid();
    const v=await sql('INSERT OR IGNORE INTO shifts(id,opened,opened_by,opening) VALUES(?,?,?,?)',d.op,now,actor.id,d.opening).run();
    return changes(v)?data({id:d.op},201):collide();
   }
+  if(p==='/api/shift/expenses'){
+   if(!allow(actor,'admin','caja'))return blocked();
+   if(r.method==='GET')return data((await sql(`SELECT e.id,e.amount,e.category,e.note,e.created,u.label AS employee
+    FROM shift_expenses e JOIN employees u ON u.id=e.employee WHERE e.shift_id=(SELECT id FROM shifts WHERE closed IS NULL) ORDER BY e.created DESC,e.id LIMIT 100`).all()).results);
+   const d=await body(r),note=parse(d?.note,160);
+   if(!requested(d)||typeof d.shift!=='string'||!id.test(d.shift)||!cents(d.amount)||d.amount<1||!['compra','pago','otro'].includes(d.category)||!safe(note,160))return invalid();
+   const result=await sql(aggregate+`INSERT OR IGNORE INTO shift_expenses(id,shift_id,employee,created,amount,category,note)
+    SELECT ?,id,?,?,?,?,? FROM till WHERE id=? AND expected>=?`,d.op,actor.id,now,d.amount,d.category,note,d.shift,d.amount).run();
+   return changes(result)?data({id:d.op},201):collide();
+  }
   if(p==='/api/shift/close'&&r.method==='POST'){
    if(!allow(actor,'admin','caja'))return blocked();
-   const d=await body(r);if(typeof d?.shift!=='string'||!id.test(d.shift)||!cents(d.counted)||!cents(d.expected))return invalid();
-   const v=await sql(`UPDATE shifts SET closed=?,closed_by=?,counted=?,expected=? WHERE id=? AND closed IS NULL AND
-    opening+COALESCE((SELECT SUM(amount) FROM receipts WHERE shift_id=shifts.id AND method='efectivo'),0)=?
-    AND NOT EXISTS(SELECT 1 FROM orders WHERE shift=shifts.id AND status NOT IN ('cobrado','cancelado'))`,now,actor.id,d.counted,d.expected,d.shift,d.expected).run();
-   return changes(v)?data({ok:true}):collide();
+   const d=await body(r),count=countBills(d);
+   if(typeof d?.shift!=='string'||!id.test(d.shift)||!count||!cents(d.expected)||!Number.isSafeInteger(d.revision)||d.revision<0)return invalid();
+   const result=await sql(aggregate+`UPDATE shifts SET closed=?,closed_by=?,counted=?,expected=?,
+    closed_cash=(SELECT cash FROM till),closed_card=(SELECT card FROM till),
+    closed_transfer=(SELECT transfer FROM till),closed_expenses=(SELECT expenses FROM till),count_detail=?
+    WHERE id=(SELECT id FROM till WHERE id=? AND expected=? AND revision=?)
+    AND NOT EXISTS(SELECT 1 FROM orders WHERE shift=shifts.id AND status NOT IN ('cobrado','cancelado'))`,now,actor.id,count.total,d.expected,count.detail,d.shift,d.expected,d.revision).run();
+   return changes(result)?data({ok:true,id:d.shift},200):collide();
   }
   if(p==='/api/orders'){
    if(r.method==='GET'){
@@ -157,10 +217,10 @@ export function buildCommercial(html){
    const [,order,step]=action;
    if(step==='pay'){
     if(!allow(actor,'admin','caja'))return blocked();
-    const d=await body(r);if(!requested(d)||!cents(d.amount)||!['efectivo','tarjeta','transferencia'].includes(d.method))return invalid();
-    const result=await sql(`INSERT OR IGNORE INTO receipts(id,order_id,shift_id,cashier,created,amount,method)
-     SELECT ?,o.id,o.shift,?,?,o.unit*o.qty,? FROM orders o JOIN shifts s ON s.id=o.shift
-     WHERE o.id=? AND o.status='listo' AND o.unit*o.qty=? AND s.closed IS NULL`,d.op,actor.id,now,d.method,order,d.amount).run();
+    const d=await body(r),parts=payment(d);if(!requested(d)||!parts)return invalid();
+    const result=await sql(`INSERT OR IGNORE INTO receipts(id,order_id,shift_id,cashier,created,amount,method,cash_amount,card_amount,transfer_amount)
+     SELECT ?,o.id,o.shift,?,?,o.unit*o.qty,?,?,?,? FROM orders o JOIN shifts s ON s.id=o.shift
+     WHERE o.id=? AND o.status='listo' AND o.unit*o.qty=? AND s.closed IS NULL`,d.op,actor.id,now,d.method,...parts,order,d.amount).run();
     return changes(result)?data({receipt:d.op},201):collide();
    }
    if(step==='cancel'){
@@ -173,10 +233,10 @@ export function buildCommercial(html){
    const result=await sql('UPDATE orders SET status=?,changed_by=?,changed=? WHERE id=? AND status=? AND shift=(SELECT id FROM shifts WHERE closed IS NULL)',after,actor.id,now,order,before).run();
    return changes(result)?data({ok:true}):collide();
   }
-  if(p==='/api/report'&&r.method==='GET'){
-   if(!allow(actor,'admin'))return blocked();
-   const shifts=(await sql('SELECT id,opened,opening,closed,counted,expected FROM shifts ORDER BY opened DESC LIMIT 30').all()).results;
-   const receipts=(await sql('SELECT id,order_id,amount,method,created FROM receipts ORDER BY created DESC LIMIT 60').all()).results;
+  if((p==='/api/report'||p==='/api/shift/history')&&r.method==='GET'){
+   if(p==='/api/report'?!allow(actor,'admin'):!allow(actor,'admin','caja'))return blocked();
+   const shifts=(await sql("SELECT id,opened,opening,closed,counted,expected,closed_cash,closed_card,closed_transfer,closed_expenses,count_detail FROM shifts WHERE (?='admin' OR closed_by=?) ORDER BY opened DESC LIMIT 30",actor.role,actor.id).all()).results;
+   const receipts=(await sql("SELECT id,order_id,amount,method,created,cash_amount,card_amount,transfer_amount FROM receipts WHERE (?='admin' OR cashier=?) ORDER BY created DESC LIMIT 60",actor.role,actor.id).all()).results;
    return data({shifts,receipts});
   }
   return bad(404,'Operación no disponible.');
