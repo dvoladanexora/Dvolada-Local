@@ -172,3 +172,28 @@ identificador de un pago aceptado devuelve su comprobante aun en pausa.
 La migración `006-accounting-report-dates.sql` agrega solo índices; aplicarla antes de poner el Worker con Contabilidad. El panel no registra ni modifica operaciones. Cambia el rango (máximo 31 días de Honduras) para revisar importes registrados por efectivo, tarjeta o transferencia, egresos registrados por categoría, insumos utilizados en cocina y mermas registradas. Un pago mixto se reparte entre métodos y entra una vez en el total. Consumo y mermas no son egresos adicionales y no se restan para inferir utilidades. El resumen CSV contiene totales, no datos de clientes ni transacciones individuales.
 
 El costo por plato es una estimación actual de ingredientes del siguiente lote vigente por ingrediente, no costo histórico. Si un lote no alcanza una porción, no tiene costo registrado o falta la receta, no se presenta costo/margen completo. No incluye mano de obra, costos indirectos, impuestos, conciliación bancaria, cuentas por cobrar o pagos a proveedores que nunca se registraron como un egreso. Períodos demasiado densos se rechazan con instrucciones para reducir el rango; no se presentan totales truncados.
+
+### Compras y lista por recetas
+
+Aplicá `007-purchases.sql` antes del Worker con Compras. La migración es aditiva y no
+reinterpreta los lotes existentes. Solo administración puede configurar una presentación
+por ingrediente, registrar compras y calcular la lista. Para proteger compras en curso,
+cada edición exige la revisión que se mostraba al operador; si cambió el precio o el
+contenido, debe revisar la entrada antes de reintentar. El historial conserva el precio
+configurado y el importe efectivamente pagado, sin que una edición cambie entradas
+anteriores. Registrar genera un lote con su cantidad, vencimiento y costo total; los
+reintentos del mismo registro no crean otro lote. Esto no es un egreso de Caja: registrá
+el gasto por separado si corresponde, sin descontarlo automáticamente desde Compras.
+
+El costo de la lista es estimado con el precio de la presentación. Se suman primero todos
+los platos por ingrediente y luego se redondea hacia arriba a paquetes completos. Con
+«descontar existencias», solo se usa saldo vigente y sin reservas del turno abierto.
+Calcular/exportar no altera existencias, reservas ni caja. Las recetas o presentaciones
+faltantes se indican y no se muestra un total general incompleto. Si el stock cubre todo
+el ingrediente, esa fila no necesita compra. Conteos de paquetes enteros. El formato
+de la presentación admite unidades, kg, lb (en ingredientes de base kg) y litros.
+La conversión usa exactamente 1 lb = 0,45359237 kg para decidir cuántos paquetes hacen
+falta. El total de peso de una compra se convierte una sola vez y se redondea hacia abajo
+al gramo; por ejemplo, 100 paquetes de 1 lb registran 45,359 kg, sin acreditar stock que
+no existe. Inventario, merma y costos operativos usan el lote real, no el precio estimado.
+El panel lista hasta las 3.000 compras más recientes sin eliminar entradas anteriores.

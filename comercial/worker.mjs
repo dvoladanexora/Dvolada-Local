@@ -107,6 +107,46 @@ const accountingCatalog=`WITH menu AS MATERIALIZED (
  SELECT m.id,m.label,m.price,COALESCE(e.components,0) AS components,
   COALESCE(e.known,0) AS known,CASE WHEN e.components=e.known THEN CAST(e.cost AS INTEGER) END AS cost
  FROM menu m LEFT JOIN estimates e ON e.product_id=m.id ORDER BY m.id`;
+// Physical quantities in D1 are milliunits. Convert a full purchase at once,
+// retaining the exact pound ratio when planning and never crediting fractions of a gram as stock.
+const poundScale=100000000n,poundRatio=45359237n;
+const purchaseExpiryNone=9999999999;
+const packAmount=(content,measure,count)=>{
+ const q=BigInt(content)*BigInt(count);
+ return Number(measure==='lb'?q*poundRatio/poundScale:q);
+};
+const packCount=(need,content,measure)=>{
+ const n=BigInt(need)*(measure==='lb'?poundScale:1n), q=BigInt(content)*(measure==='lb'?poundRatio:1n);
+ return Number((n+q-1n)/q);
+};
+const purchaseOffset=(q,limit)=>{
+ const raw=q.get('offset')??'0';
+ if([...q.keys()].some(k=>k!=='offset')||q.getAll('offset').length>1||!/^\d{1,4}$/.test(raw))return null;
+ const n=Number(raw);return n<limit&&n%30===0?n:null;
+};
+const purchasePackFields='p.revision,p.label,p.measure,p.content,p.price';
+const purchasePackRead=`SELECT i.id AS ingredient_id,i.label AS ingredient,i.unit,${purchasePackFields}
+ FROM ingredients i LEFT JOIN ingredient_packs p ON p.ingredient_id=i.id`;
+const purchaseReceiptRead=`SELECT p.id,p.ingredient_id,i.label AS ingredient,i.unit,${purchasePackFields},
+ p.count,p.total,p.quantity,CASE WHEN p.expires=${purchaseExpiryNone} THEN NULL
+ ELSE strftime('%Y-%m-%d',p.expires-21600,'unixepoch') END AS expiry,p.created,e.label AS actor
+ FROM purchase_receipts p JOIN ingredients i ON i.id=p.ingredient_id JOIN employees e ON e.id=p.employee`;
+const purchaseItems=value=>{
+ if(!Array.isArray(value)||!value.length||value.length>40)return null;
+ const counts=new Map();
+ for(const row of value){
+  if(typeof row?.product_id!=='string'||!tag.test(row.product_id)||!Number.isSafeInteger(row.quantity)||row.quantity<1||row.quantity>1000)return null;
+  const quantity=(counts.get(row.product_id)??0)+row.quantity;
+  if(quantity>1000)return null;
+  counts.set(row.product_id,quantity);
+ }
+ return JSON.stringify(Array.from(counts,([product_id,quantity])=>({product_id,quantity})));
+};
+const purchaseBasket=`WITH basket AS MATERIALIZED (
+ SELECT json_extract(value,'$.product_id') AS product_id,
+ CAST(json_extract(value,'$.quantity') AS INTEGER) AS quantity FROM json_each(?)
+ ) `;
+
 export function buildCommercial(html,renderThermal=null){
  return {async fetch(r,e){
  const now=stamp(),u=new URL(r.url),p=u.pathname,db=e.LOCAL_DB,partialEnabled=e.LOCAL_PARTIAL_PAYMENTS==='1';
@@ -356,6 +396,102 @@ export function buildCommercial(html,renderThermal=null){
    }
    return invalid();
   }
+  if(p==='/api/purchases/packs'||p==='/api/purchases/receipts'||p==='/api/purchases/plan'){
+   if(!allow(actor,'admin'))return blocked();
+   const isPack=p.endsWith('/packs'), isPlan=p.endsWith('/plan');
+   if(r.method==='GET'){
+    if(isPlan)return bad(405,'Método no disponible.');
+    const offset=purchaseOffset(u.searchParams,isPack?120:3000);if(offset===null)return invalid();
+    const order=isPack?'i.label COLLATE NOCASE,i.id':'p.created DESC,p.id DESC';
+    const rows=(await sql((isPack?purchasePackRead:purchaseReceiptRead)+' ORDER BY '+order+' LIMIT 31 OFFSET ?',offset).all()).results;
+    return data({items:rows.slice(0,30),next:rows.length>30&&(offset+30)<(isPack?120:3000)?offset+30:null});
+   }
+   if(u.searchParams.size)return invalid();
+   const d=await body(r);
+   if(isPlan){
+    const basket=purchaseItems(d?.items);
+    if(basket===null||typeof d.subtractStock!=='boolean')return invalid();
+    const [notDefined,demand]=await db.batch([
+     sql(purchaseBasket+`SELECT b.product_id,COALESCE(p.label,b.product_id) AS label
+      FROM basket b LEFT JOIN products p ON p.id=b.product_id
+      WHERE p.id IS NULL OR p.active<>1 OR NOT EXISTS(SELECT 1 FROM recipes r WHERE r.product_id=p.id)
+      ORDER BY label COLLATE NOCASE,b.product_id`,basket),
+     sql(purchaseBasket+`, needs AS MATERIALIZED (
+      SELECT r.ingredient_id,SUM(r.quantity*b.quantity) AS required
+      FROM basket b JOIN products m ON m.id=b.product_id AND m.active=1
+      JOIN recipes r ON r.product_id=m.id GROUP BY r.ingredient_id
+     ) SELECT i.id AS ingredient_id,i.label AS ingredient,i.unit,n.required,
+      MAX(0,COALESCE((SELECT SUM(l.remaining) FROM inventory_lots l
+       WHERE l.ingredient_id=i.id AND l.remaining>0 AND l.expires>=?),0)
+       -COALESCE((SELECT SUM(x.quantity) FROM orders o JOIN inventory_reserved x ON x.order_id=o.id
+       WHERE x.ingredient_id=i.id AND o.shift=(SELECT id FROM shifts WHERE closed IS NULL) AND o.status='pendiente'),0)) AS available,
+      p.label,p.measure,p.content,p.price
+      FROM needs n JOIN ingredients i ON i.id=n.ingredient_id LEFT JOIN ingredient_packs p ON p.ingredient_id=i.id
+      ORDER BY i.label COLLATE NOCASE,i.id`,basket,now),
+    ]);
+    const missing=notDefined.results, items=[];
+    let complete=missing.length===0,sum=0;
+    for(const row of demand.results){
+     if(!Number.isSafeInteger(row.required)||row.required<1||!Number.isSafeInteger(row.available)||row.available<0)
+      return bad(503,'No se pudo verificar el inventario de la lista.');
+     const needed=Math.max(0,row.required-(d.subtractStock?row.available:0));
+     const item={...row,needed,count:null,purchase:null,total:null};
+     if(row.price!==null){
+      const count=packCount(needed,row.content,row.measure),total=count*row.price;
+      item.count=count;item.purchase=packAmount(row.content,row.measure,count);item.total=total;sum+=total;
+      if(!Number.isSafeInteger(sum))return bad(422,'El cálculo excede el límite. Reducí las cantidades.');
+     }else if(!needed){item.count=0;item.purchase=0;item.total=0;}
+     else complete=false;
+     items.push(item);
+    }
+    return data({items,missing,total:complete?sum:null,complete});
+   }
+   const ingredient=d?.ingredient_id,revision=d?.revision;
+   if(typeof ingredient!=='string'||!id.test(ingredient)||!Number.isSafeInteger(revision)||revision<0||revision>=2147483647)return invalid();
+   if(isPack){
+    const label=parse(d.label,60),measure=d.measure,content=d.content,price=d.price;
+    if(!safe(label,60)||!['unidad','kg','lb','l'].includes(measure)||!Number.isSafeInteger(content)||content<1||content>1e8||
+       (measure==='unidad'&&content%1000!==0)||packAmount(content,measure,1)<1||!cents(price)||price<1||price>1e8)return invalid();
+    const edits=await db.batch([
+     sql(`INSERT INTO ingredient_packs(ingredient_id,label,measure,content,price,revision)
+      SELECT i.id,?,?,?,?,?+1 FROM ingredients i
+      WHERE i.id=? AND (i.unit=? OR (i.unit='kg' AND ?='lb'))
+      AND (?=0 OR EXISTS(SELECT 1 FROM ingredient_packs q WHERE q.ingredient_id=i.id AND q.revision=?))
+      ON CONFLICT(ingredient_id) DO UPDATE SET label=excluded.label,measure=excluded.measure,content=excluded.content,
+      price=excluded.price,revision=excluded.revision WHERE ingredient_packs.revision=?`,
+      label,measure,content,price,revision,ingredient,measure,measure,revision,revision,revision),
+     sql("INSERT INTO audit(at,actor,kind,subject) SELECT ?,?,'compra.presentacion',? WHERE changes()>0",now,actor.id,ingredient)
+    ]);
+    return changes(edits[0])?data({revision:revision+1},revision===0?201:200):
+     bad(409,'El ingrediente o la unidad no coincide, o la presentación cambió. Actualizá y volvé a revisar.');
+   }
+   const count=d.count,total=d.total;
+   if(!requested(d)||revision===0||!Number.isInteger(count)||count<1||count>10000||!cents(total)||total>1e8)return invalid();
+   const expiry=d.expiry;
+   const day=expiry==null||expiry===''?null:accountingDay(expiry);
+   if(expiry!=null&&expiry!==''&&day===null)return invalid();
+   const expires=day===null?purchaseExpiryNone:day+86399;
+   const prior=async()=>sql(`SELECT id FROM purchase_receipts
+    WHERE id=? AND ingredient_id=? AND revision=? AND count=? AND total=? AND expires=? AND employee=?`,
+    d.op,ingredient,revision,count,total,expires,actor.id).first();
+   if(await prior())return data({id:d.op,replayed:true});
+   if(day!==null&&(expires<now||expires>now+315360000))return invalid();
+   const pack=await sql('SELECT content,measure FROM ingredient_packs WHERE ingredient_id=? AND revision=?',ingredient,revision).first();
+   if(!pack)return bad(409,'La presentación cambió. Actualizá y revisá la compra antes de guardarla.');
+   const quantity=packAmount(pack.content,pack.measure,count);
+   if(quantity<1||quantity>1e8)return bad(422,'Dividí la compra en entradas más pequeñas.');
+   const result=await sql(`INSERT INTO purchase_receipts(id,ingredient_id,label,measure,content,price,revision,count,total,quantity,expires,created,employee)
+    SELECT ?,p.ingredient_id,p.label,p.measure,p.content,p.price,p.revision,?,?,?,?,?,?
+    FROM ingredient_packs p WHERE p.ingredient_id=? AND p.revision=?
+    AND NOT EXISTS(SELECT 1 FROM inventory_lots WHERE id=?)
+    AND (SELECT COUNT(*) FROM inventory_lots WHERE ingredient_id=p.ingredient_id AND remaining>0 AND expires>=?)<40
+    AND (SELECT COUNT(*) FROM inventory_lots WHERE ingredient_id=p.ingredient_id AND remaining>0)<200
+    ON CONFLICT(id) DO NOTHING`,d.op,count,total,quantity,expires,now,actor.id,ingredient,revision,d.op,now).run();
+   if(changes(result))return data({id:d.op},201);
+   if(await prior())return data({id:d.op,replayed:true});
+   return bad(409,'La entrada o presentación cambió, o el inventario alcanzó el límite de lotes.');
+  }
+
   if(p==='/api/inventory'){
    if(!allow(actor,'admin'))return blocked();
    if(r.method==='GET'){

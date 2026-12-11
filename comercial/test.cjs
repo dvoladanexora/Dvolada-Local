@@ -9,7 +9,7 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
  for(const [slug,label,db,owner] of fixture){
   if(db===A){
    await db.batch(schema.slice(0,schema.findIndex(s=>s.startsWith('CREATE TABLE IF NOT EXISTS restaurant_tables'))).map(statement=>db.prepare(statement)));
-   for(const file of ['001-restaurant-tables.sql','002-table-reservations-and-layout.sql','003-inventory-recipes.sql','004-inventory-waste.sql','005-partial-payments.sql','006-accounting-report-dates.sql']){
+   for(const file of ['001-restaurant-tables.sql','002-table-reservations-and-layout.sql','003-inventory-recipes.sql','004-inventory-waste.sql','005-partial-payments.sql','006-accounting-report-dates.sql','007-purchases.sql']){
     const migration=fs.readFileSync(path.join(__dirname,'migrations',file),'utf8').trim().split(/;\n(?=CREATE|PRAGMA|$)/).filter(Boolean);
     for(let run=0;run<2;run++)await db.batch(migration.map(statement=>db.prepare(statement)));
    }

@@ -1,0 +1,13 @@
+.purchase-wrap{display:grid;gap:1rem;min-width:0}.purchase-wrap>section{margin:0}.purchase-tabs button[aria-pressed=true]{color:#0b1423;background:#ffcf85;border-color:#ffcf85}.purchase-note{color:#b7c5de;margin-block:.5em}.purchase-rows{display:grid;gap:.55rem}.purchase-line{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.5rem;align-items:center;border-bottom:1px solid #64729d;padding:.55rem 0;overflow-wrap:anywhere}.purchase-line button{justify-self:end}.purchase-check{display:flex;gap:.5em;align-items:center}.purchase-check input{min-height:auto;width:20px;height:20px;flex:none}.purchase-summary{padding:.55em 0;border-top:1px solid #64729d}.purchase-warning{color:#ffcf85}.purchase-table th,.purchase-table td{padding:.5em;vertical-align:top;text-align:left;overflow-wrap:anywhere}.purchase-table th:not(:first-child),.purchase-table td:not(:first-child){text-align:right}.purchase-table td small{display:block;color:inherit}.purchase-table{width:100%;table-layout:fixed;border-collapse:collapse}.purchase-table th{border-bottom:1px solid #64729d}.purchase-table td{border-bottom:1px solid #536486}.purchase-table th:first-child{width:31%}.purchase-inline{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10em),1fr));gap:.6em}.purchase-inline input,.purchase-inline select{width:100%}.purchase-print-sheet{display:none}
+@media(max-width:580px){.purchase-line button{white-space:normal}.purchase-table:not(.purchase-print-table){font-size:.85rem}.purchase-table th,.purchase-table td{padding:.4em .16em}}
+@media print{
+ @page purchaseLetter{size:letter;margin:14mm}
+ html:has(body.purchase-printing){background:white;color:black;color-scheme:light}
+ body.purchase-printing{max-width:none;padding:0;margin:0;background:#fff;color:#171717;font:10pt system-ui}
+ body.purchase-printing>:not(.purchase-print-sheet){display:none!important}
+ body.purchase-printing .purchase-print-sheet{display:block;page:purchaseLetter}
+ .purchase-print-sheet header{margin-bottom:6mm}.purchase-print-sheet h1{font-size:22pt;margin:.2em 0}
+ .purchase-print-sheet h2{font-size:14pt}.purchase-print-sheet p{margin:.45em 0;overflow-wrap:anywhere}.purchase-print-sheet ul{padding-left:1.2em}.purchase-print-sheet .purchase-warning,.purchase-print-sheet .purchase-note{color:#333}
+ .purchase-print-table thead{display:table-header-group}.purchase-print-table tr{break-inside:avoid}.purchase-print-table th,.purchase-print-table td{border-color:#a6a6a6;padding:2mm 1mm}.purchase-print-table th:first-child{width:27%}
+ .purchase-print-sheet .purchase-summary{break-inside:avoid;margin-top:4mm}
+}

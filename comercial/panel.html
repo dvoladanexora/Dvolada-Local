@@ -25,6 +25,7 @@
  .accounting-grid dd{margin-left:0;font-weight:650;white-space:nowrap}.accounting-costs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:10px;}
  .accounting-costs strong{overflow-wrap:anywhere}.accounting-period{display:flex;gap:12px;align-items:end;flex-wrap:wrap}
  .accounting-period input{box-sizing:border-box;max-width:100%}.accounting-period label{min-width:0}
+/* %%PURCHASES_STYLE%% */
 </style></head>
 <body><header><h1>Dvolada Local</h1><p class="muted">Piloto de operación compartida · solo datos ficticios</p></header><p id="notice" role="status" aria-live="polite"></p><main id="app"></main>
 <script nonce="%%NONCE%%">
@@ -117,7 +118,7 @@ function showLogin(){
 }
 function nav(view){
  const bar=make('div');bar.className='actions';
- for(const [id,name] of [['inicio','Operación'],...(viewer.role!=='cocina'?[['mesas','Mesas'],['comprobantes','Comprobantes']]:[]),...(viewer.role==='admin'?[['personal','Personal'],['catalogo','Menú'],['inventario','Inventario'],['reporte','Reporte'],['contabilidad','Contabilidad']]:[])]){
+ for(const [id,name] of [['inicio','Operación'],...(viewer.role!=='cocina'?[['mesas','Mesas'],['comprobantes','Comprobantes']]:[]),...(viewer.role==='admin'?[['personal','Personal'],['catalogo','Menú'],['inventario','Inventario'],['compras','Compras'],['reporte','Reporte'],['contabilidad','Contabilidad']]:[])]){
   if(id===view)continue;bar.append(button(name,()=>dashboard(id)));
  }
  bar.append(button('Cerrar sesión',async()=>{await req('logout',{});viewer=null;showLogin();}));return bar;
@@ -128,6 +129,7 @@ async function dashboard(view='inicio'){
  if(view==='personal')await team(target);
  else if(view==='catalogo')await catalog(target);
  else if(view==='inventario'&&viewer.role==='admin')await inventory(target);
+ else if(view==='compras'&&viewer.role==='admin')await purchases(target);
  else if(view==='contabilidad'&&viewer.role==='admin')await accounting(target);
  else if(view==='reporte')await report(target);
  else if(view==='comprobantes')await report(target,true);
@@ -791,5 +793,6 @@ async function operation(target){
   pending.append(hint);history.append(pending);target.append(history);
  }
 }
+/* %%PURCHASES_SCRIPT%% */
 void invoke(async()=>{try{viewer=await req('me');await dashboard();}catch(e){showLogin();if(e.status!==401)throw e;}});
 </script></body></html>
