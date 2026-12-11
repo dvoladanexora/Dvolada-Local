@@ -1,4 +1,5 @@
 import { APP, LOGIN } from './assets.generated.mjs';
+import { backupFetch, hasBackups } from './backups.mjs';
 const USER='ADMINNEX', NAME='__Host-dvolada-session', AGE=28800, enc=new TextEncoder();
 const hex=b=>Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,'0')).join('');
 const bytes=s=>Uint8Array.from(s.match(/../g)||[],v=>parseInt(v,16));
@@ -22,9 +23,9 @@ async function verify(pass,salt,hash){
  let diff=a.length^b.length;for(let i=0;i<a.length;i++)diff|=a[i]^(b[i]??0);return diff===0;
 }
 export default {async fetch(r,e){
- const u=new URL(r.url),p=u.pathname;
+ const u=new URL(r.url),p=u.pathname,backup=p==='/respaldos'||/^\/respaldos\/restaurar\/[a-f\d]{32}$/.test(p);
  if(p==='/favicon.ico'&&['GET','HEAD'].includes(r.method))return response(null,204);
- if(!['/','/index.html','/acceso/iniciar','/acceso/salir','/acceso/estado'].includes(p))return response('No encontrado',404);
+ if(!backup&&!['/','/index.html','/acceso/iniciar','/acceso/salir','/acceso/estado'].includes(p))return response('No encontrado',404);
  const verifier=e.ADMIN_VERIFIER;
  if(typeof verifier!=='string'||!/^[0-9a-f]{32}:[0-9a-f]{64}$/.test(verifier)||!e.DEMO_AUTH||!e.LOGIN_LIMIT)return unavailable(r);
  const [salt,hash]=verifier.split(':'),db=e.DEMO_AUTH,now=Math.floor(Date.now()/1000);
@@ -48,10 +49,14 @@ export default {async fetch(r,e){
    await db.batch(q);
    return response(null,303,{'Location':'/','Set-Cookie':cookie(t)});
   }
-  if(r.method!=='GET'&&r.method!=='HEAD')return response('Método no permitido',405,{'Allow':'GET, HEAD'});
+  if(!backup&&r.method!=='GET'&&r.method!=='HEAD')return response('Método no permitido',405,{'Allow':'GET, HEAD'});
   const t=token(r);
   const session=t&&await db.prepare('SELECT account FROM demo_sessions WHERE token_hash=? AND account=? AND credential_version=? AND expires_at>?').bind(await digest(t),USER,salt,now).first();
+  if(backup){
+   if(!session)return response(null,401);
+   try{return await backupFetch(r,e);}catch{return response(null,503);}
+  }
   if(p==='/acceso/estado')return response(null,session?204:401);
-  return session?page(r,APP,200,{'X-Dvolada-Demo':'acceso-1'}):login(r);
+  return session?page(r,APP.replace('<!--DVOLADA_BACKUP_ENABLED-->','<meta name="dvolada-backups" content="'+(hasBackups(e)?'on':'off')+'">'),200,{'X-Dvolada-Demo':'acceso-1'}):login(r);
  }catch{return unavailable(r);}
 }};

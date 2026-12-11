@@ -1,8 +1,11 @@
 import fs from 'node:fs';
 const read=f=>fs.readFileSync(new URL(f,import.meta.url),'utf8');
-const app=read('./index.html');
+const shape=read('./backup-shape.mjs').replace('export function','function');
+const browser=read('./backup-browser.js');
+const app=read('./index.html').replace('</head>','<!--DVOLADA_BACKUP_ENABLED--></head>').replace(/^<\/body>$/m,()=>'<script>'+shape+'\n'+browser+'</script></body>');
 const mark=app.match(/<img src="(data:image\/webp;base64,[^"]+)"[^>]*class="official-dvolada-logo"/);
 if(!mark)throw new Error('No se encontró el logo oficial');
 const login=read('./login.html').replace('%%LOGO%%',mark[1]);
-const source=read('./auth.mjs').replace("import { APP, LOGIN } from './assets.generated.mjs';",`const APP=${JSON.stringify(app)};\nconst LOGIN=${JSON.stringify(login)};`);
-fs.writeFileSync(new URL('./worker.generated.mjs',import.meta.url),source);
+const source=read('./auth.mjs').replace("import { APP, LOGIN } from './assets.generated.mjs';",()=>`const APP=${JSON.stringify(app)};\nconst LOGIN=${JSON.stringify(login)};`);
+const backups=read('./backups.mjs').replace("import { backupState } from './backup-shape.mjs';",'').replaceAll('export ', '');
+fs.writeFileSync(new URL('./worker.generated.mjs',import.meta.url),'const { backupFetch, hasBackups }=(()=>{\n'+shape+'\n'+backups+'\nreturn {backupFetch,hasBackups};})();\n'+source.replace("import { backupFetch, hasBackups } from './backups.mjs';",''));
