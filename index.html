@@ -87,6 +87,7 @@ dialog.dl-dialog::backdrop{background:#060b15ad}
 .dl-dialog.dl-legacy-dialog{position:fixed;inset:0;margin:auto;z-index:101}
 .dl-window-scrim{position:fixed;inset:0;background:#060b15ad;z-index:100}
 @media(max-width:600px){dialog.dl-dialog{max-height:calc(100dvh - 34px);border-radius:16px}.dl-dialog .dl-dialog-head{padding:10px 13px}.dl-dialog-content{padding:13px 13px 17px}}
+.dl-fin-scroll{overflow-x:auto;margin:8px 0 14px}.dl-fin-table{border-collapse:collapse;width:100%;min-width:460px}.dl-fin-table td,.dl-fin-table th{text-align:left;padding:9px 10px;border-bottom:1px solid #ffffff21}.dl-fin-table thead{color:#ffc395}.dl-fin-table td{white-space:nowrap}.dl-fin-scroll+details{margin-top:10px}
 </style>
 
 </head>
@@ -291,7 +292,7 @@ document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement
   const oldRender=render,oldAct=act,oldTables=tables;
   const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/Tegucigalpa',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
   const uid=()=>globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
-  const modes=[...menu,['catalog','▧','Menú']];
+  const modes=[...menu,['catalog','▧','Menú'],['finance','▥','Contabilidad']];
   const defaultDock=['home','tables','orders','pos','kitchen'];
   const opt=(v,t,s)=>`<option value="${esc(v)}" ${v===s?'selected':''}>${esc(t)}</option>`;
   const field=(name,id,value='',type='text',extra='')=>`<label class="field">${esc(name)}<input class="input" id="${id}" type="${type}" value="${esc(value)}" ${extra}></label>`;
@@ -330,7 +331,7 @@ document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement
   const ingredient=id=>state.ingredients.find(i=>i.id===id);
   function required(cart){const m=new Map();for(const row of cart){const p=state.products.find(p=>p.id===row.id);for(const x of p?.recipe||[])m.set(x.id,(m.get(x.id)||0)+x.qty*row.qty);}return [...m].map(([id,qty])=>({id,qty}));}
   function consume(list){for(const x of list){const i=ingredient(x.id);if(!i)continue;let n=x.qty;const lots=i.lots.filter(l=>!l.expiry||l.expiry>=today()).sort((a,b)=>(a.expiry||'9999').localeCompare(b.expiry||'9999'));for(const l of lots){const use=Math.min(l.qty,n);l.qty-=use;n-=use;if(!n)break;}i.deficit=(i.deficit||0)+n;state.movements.push({id:uid(),type:'Consumo',ingredient:i.name,qty:x.qty,date:Date.now()});}}
-  function addLot(i,qty,expiry,cost){const repay=Math.min(qty,i.deficit||0);i.deficit=(i.deficit||0)-repay;if(qty>repay)i.lots.push({id:uid(),qty:qty-repay,expiry,cost});state.movements.push({id:uid(),type:'Entrada',ingredient:i.name,qty,date:Date.now()});}
+  function addLot(i,qty,expiry,cost){if(cost>0)i.lastPurchaseUnitCost=cost/qty;const repay=Math.min(qty,i.deficit||0);i.deficit=(i.deficit||0)-repay;if(qty>repay)i.lots.push({id:uid(),qty:qty-repay,expiry,cost});state.movements.push({id:uid(),type:'Entrada',ingredient:i.name,qty,date:Date.now()});}
   const fmtQty=n=>Number(n.toFixed(3)).toLocaleString('es-HN');
   const stateLabel=i=>available(i)<=0?'Agotado':available(i)<=i.min?'Casi agotado':'Disponible';
   const stateColor=i=>available(i)<=0?'red':available(i)<=i.min?'orange':'green';
@@ -464,8 +465,122 @@ document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement
     updateRestaurantBrand();
     toast(src?'Logotipo guardado':'Logotipo quitado');
   }
-  function renderDock(){const d=state.dockPrefs,allowed=m=>!rolePreview||rolePreview.includes(m[0]);const pinned=d.ids.map(id=>modes.find(m=>m[0]===id)).filter(m=>m&&allowed(m));const extra=modes.filter(m=>!d.ids.includes(m[0])&&allowed(m));dock.dataset.width=dockWidth(d);dock.classList.toggle('dl-floating',d.mode==='floating');dock.classList.toggle('dl-hidden',d.mode==='hidden');dock.classList.toggle('dl-icons',!d.labels);const nav=([id,ico,label])=>`<button data-action="navigate" data-to="${id}" class="dock-btn ${state.active===id?'active':''}" title="${esc(label)}" aria-current="${state.active===id?'page':'false'}"><span class="dock-icon">${ico}</span><span>${esc(label)}</span></button>`;dock.innerHTML='<div class="dock-track">'+pinned.map(nav).join('')+`<button class="dock-btn" data-action="dl-more" title="Más opciones" aria-expanded="${more}"><span class="dock-icon">⋯</span><span>Más opciones</span></button></div>${more?`<div class="dl-more">${extra.map(nav).join('')||'<span class="muted small">No hay más módulos</span>'}</div>`:''}`;}
-  render=function(){init();syncTables();const v=state.active;if(rolePreview&&!rolePreview.includes(v)){state.active=rolePreview[0]||'home';}if(state.active==='catalog'){save();el.innerHTML=catalogView();}else oldRender();renderDock();updateRestaurantBrand();const sync=document.getElementById('sync-status');if(sync)sync.textContent='Demo · Datos locales';const top=document.querySelector('.top-actions');if(top){const old=top.querySelector('.dl-notify');old?.remove();const box=document.createElement('div');box.className='dl-notify';box.innerHTML=`${rolePreview?btn('Salir de vista de rol','dl-role-exit','','btn btn-subtle'):''}<button class="btn btn-subtle" aria-label="Notificaciones" data-action="dl-bell">🔔 ${state.alerts.filter(n=>!n.read).length||''}</button>${alertOpen?`<div class="dl-alert-list"><h3>Notificaciones</h3>${state.alerts.slice(0,12).map(n=>`<button class="dl-alert" data-action="dl-open-notice" data-id="${esc(n.id)}"><b>${esc(n.text)}</b><small>${shortDate(n.date)}</small></button>`).join('')||'<p>Sin avisos.</p>'}${btn('Marcar como leídas','dl-read','','btn btn-subtle')}</div>`:''}`;top.prepend(box);}};
+  const finKinds=[['operating','Gasto operativo'],['inventory','Compra de inventario'],['transfer','Retiro o traslado (no es gasto)']];
+  const finPayments=[['transfer','Transferencia'],['card','Tarjeta'],['other','Otro medio fuera de caja']];
+  const finLabel=(kind,list=finKinds)=>list.find(([id])=>id===kind)?.[1]||'Sin clasificar';
+  const finMoney=raw=>/^\d+(?:\.\d{1,2})?$/.test(raw)?asCents(raw):null;
+  const finSum=(rows,f)=>rows.reduce((a,v)=>a+f(v),0);
+  function dishCost(p){
+    if(!p?.recipe?.length)return null;
+    const inputs=p.recipe.map(r=>({qty:r.qty,rate:ingredient(r.id)?.lastPurchaseUnitCost}));
+    if(inputs.some(r=>!Number.isFinite(r.rate)||r.rate<=0))return null;
+    return Math.round(finSum(inputs,r=>r.qty*r.rate));
+  }
+  function costingForPayment(alloc){
+    const paid=allocations(),byId=new Map(state.orders.map(o=>[o.id,o]));
+    return alloc.map(x=>{
+      const [orderId,row]=x.key.split(':'),unit=byId.get(orderId)?.items[Number(row)];
+      const cost=unit?.financeUnitCost;
+      const prev=paid.get(x.key)||0;
+      const costAmount=Number.isInteger(cost)&&cost>=0&&unit.price>0
+        ?Math.round(cost*(prev+x.amount)/unit.price)-Math.round(cost*prev/unit.price):null;
+      return {...x,costAmount,productKey:unit?.id||unit?.productId||null};
+    });
+  }
+  let finFrom='',finTo='';
+  const fiscalDay=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Tegucigalpa',year:'numeric',month:'2-digit',day:'2-digit'});
+  const dayOf=ts=>Number.isFinite(ts)?fiscalDay.format(ts):'';
+  function financeData(all=false){
+    const within=ts=>{const d=dayOf(ts);return !!d&&(all||(!finFrom||d>=finFrom)&&(!finTo||d<=finTo));};
+    const sales=state.sales.filter(x=>within(x.date));
+    const entries=state.financeEntries||[];
+    const ledger=entries.filter(x=>within(x.date));
+    const byExpense=new Map();
+    for(const shift of state.shifts)for(const x of shift.expenses||[])if(x.id&&!byExpense.has(x.id))byExpense.set(x.id,x);
+    const drawer=[...byExpense.values()].filter(x=>within(x.date)).map(x=>({...x,kind:state.financeClass?.[x.id]||null}));
+    const outside=entries.filter(x=>x.paidAt&&within(x.paidAt));
+    const outstanding=entries.filter(x=>!x.paidAt);
+    const methods=new Map(),plates=new Map();
+    let cost=0,uncovered=0;
+    for(const s of sales){
+      for(const m of s.methods||[])methods.set(m.name,(methods.get(m.name)||0)+m.amount);
+      const parts=s.allocations||[];
+      uncovered+=Math.max(0,s.amount-finSum(parts,x=>x.amount));
+      for(const x of parts){
+        const k=x.productKey||x.name,p=plates.get(k)||{name:x.name,amount:0,cost:0,missing:0};
+        p.amount+=x.amount;
+        if(Number.isInteger(x.costAmount)&&x.costAmount>=0){p.cost+=x.costAmount;cost+=x.costAmount;}
+        else{p.missing+=x.amount;uncovered+=x.amount;}
+        plates.set(k,p);
+      }
+    }
+    const income=finSum(sales,x=>x.amount);
+    const opex=finSum(ledger.filter(x=>x.kind==='operating'),x=>x.amount)+finSum(drawer.filter(x=>x.kind==='operating'),x=>x.amount);
+    const unclassified=drawer.filter(x=>!x.kind);
+    return {sales,ledger,drawer,outside,outstanding,methods,plates,cost,uncovered,income,opex,unclassified,margin:uncovered||unclassified.length?null:income-cost-opex};
+  }
+  const financeCard=(name,text,details='')=>`<section class="card stat"><div class="stat-label">${esc(name)}</div><div class="stat-number">${esc(text)}</div><small class="muted">${esc(details)}</small></section>`;
+  const finRows=(items,make,empty)=>items.map(make).join('')||`<p class="muted small">${esc(empty)}</p>`;
+  function financeView(){
+    const d=financeData(),valid=!(finFrom&&finTo&&finFrom>finTo);
+    return head('Contabilidad','Control del restaurante · lempiras',btn('Registrar gasto o cuenta por pagar','dl-fin-add','','btn btn-primary')+btn('Exportar CSV','dl-fin-export','','btn btn-subtle'))+
+    `<section class="card"><div class="fields">${field('Desde','dl-fin-from',finFrom,'date')}${field('Hasta','dl-fin-to',finTo,'date')}</div>${btn('Aplicar fechas','dl-fin-period','','btn btn-subtle')}${btn('Todos los movimientos','dl-fin-all','','btn btn-subtle')}<p class="muted small">Fechas de Honduras. Este resumen es de control interno, no contabilidad fiscal.</p></section>`+
+    `<div class="grid grid-3" style="margin:14px 0">${financeCard('Ventas cobradas',price(d.income),'No incluye pedidos pendientes')}${financeCard('Costo directo estimado',price(d.cost),d.uncovered?'Ventas sin costo conocido: '+price(d.uncovered):'Costos guardados al registrar el pedido')}${financeCard('Gastos operativos',price(d.opex),'Incluye gastos pendientes ya registrados')}${financeCard('Resultado operativo estimado',d.margin===null?'Incompleto':price(d.margin),d.margin===null?'Faltan costos o egresos por clasificar':'Ventas cobradas menos costos y gastos registrados')}${financeCard('Egresos de caja',price(finSum(d.drawer,x=>x.amount)),'Incluye gastos, compras y traslados')}${financeCard('Cuentas por pagar',price(finSum(d.outstanding,x=>x.amount)),'Saldo actual, no limitado al período')}</div>`+
+    `<div class="split"><section class="card"><h2 class="card-title">Ingresos por medio de pago</h2>${finRows([...d.methods],([k,v])=>`<div class="status-row"><span>${esc(k)}</span><b>${price(v)}</b></div>`,'No hay cobros en este período.')}</section><section class="card"><h2 class="card-title">Pagos fuera de caja</h2><p class="muted small">Pagos registrados con fecha dentro del período.</p>${finRows(d.outside,x=>`<div class="status-row"><span>${esc(x.name)} · ${esc(finLabel(x.method,finPayments))}</span><b>${price(x.amount)}</b></div>`,'No hay pagos externos en este período.')}</section></div>`+
+    `<section class="card" style="margin-top:14px"><h2 class="card-title">Costos y márgenes por plato</h2><p class="muted small">Costo actual de la receta según la última compra registrada de cada ingrediente. Un costo faltante no vale L0.</p><div class="dl-fin-scroll"><table class="dl-fin-table"><thead><tr><th>Plato</th><th>Precio actual</th><th>Costo directo estimado</th><th>Margen por unidad</th></tr></thead><tbody>${state.products.map(p=>{const c=dishCost(p);return `<tr><th>${esc(p.name)}</th><td>${price(p.price)}</td><td>${c===null?'Sin costear':price(c)}</td><td>${c===null?'—':price(p.price-c)}</td></tr>`;}).join('')}</tbody></table></div><details><summary><b>Rentabilidad de platos cobrados en el período</b></summary><div class="dl-fin-scroll"><table class="dl-fin-table"><thead><tr><th>Plato</th><th>Ingreso cobrado</th><th>Costo directo</th><th>Margen estimado</th></tr></thead><tbody>${[...d.plates.values()].sort((a,b)=>b.amount-a.amount).map(p=>`<tr><th>${esc(p.name)}</th><td>${price(p.amount)}</td><td>${p.missing?'Incompleto':price(p.cost)}</td><td>${p.missing?'—':price(p.amount-p.cost)}</td></tr>`).join('')}</tbody></table></div></details></section>`+
+    `<div class="split" style="margin-top:14px"><section class="card"><h2 class="card-title">Egresos de caja</h2><p class="muted small">Clasificá el motivo sin volver a descontarlo del efectivo.</p>${finRows(d.drawer,x=>`<div class="status-row"><span>${esc(x.reason)} · ${esc(finLabel(x.kind))}<br><small>${esc(dayOf(x.date))}</small></span><b>${price(x.amount)}</b>${btn('Clasificar','dl-fin-class',`data-id="${esc(x.id)}"`,'btn btn-subtle')}</div>`,'Sin egresos de caja en el período.')}</section><section class="card"><h2 class="card-title">Gastos y cuentas por pagar</h2>${finRows([...new Map([...d.ledger,...d.outstanding].map(x=>[x.id,x])).values()].sort((a,b)=>b.date-a.date),x=>`<div class="status-row"><span>${esc(x.name)}<br><small>${x.paidAt?'Pagado':('Pendiente'+(x.due?' · vence '+esc(x.due):''))} · ${esc(finLabel(x.kind))}</small></span><b>${price(x.amount)}</b>${x.paidAt?'':btn('Registrar pago externo','dl-fin-pay',`data-id="${esc(x.id)}"`,'btn btn-subtle')}</div>`,'Todavía no hay gastos ni cuentas por pagar.')}</section></div>`;
+  }
+  function financeEntry(){
+    modal('Registrar gasto o cuenta por pagar',`<p>Si ya lo registraste como egreso de caja, clasificalo en Contabilidad; no lo ingresés de nuevo.</p>${field('Concepto o proveedor','dl-fin-name','','text','maxlength="160"')}${field('Monto (L)','dl-fin-amount','','number','min="0.01" step=".01"')}<label class="field">Tipo<select id="dl-fin-kind">${finKinds.slice(0,2).map(([id,n])=>opt(id,n,'operating')).join('')}</select></label>${field('Vencimiento (opcional)','dl-fin-due','','date')}<label class="field">Estado<select id="dl-fin-method">${opt('','Pendiente','')}${finPayments.map(([id,n])=>opt(id,'Ya pagado · '+n,'')).join('')}</select></label>${btn('Guardar registro','dl-fin-save','','btn btn-primary')}`);
+    dialog.dlFinance={id:uid()};
+  }
+  function financeClass(id){
+    const x=financeData(true).drawer.find(e=>e.id===id);if(!x)return;
+    modal('Clasificar egreso',`<p>${esc(x.reason)} · ${price(x.amount)}</p><label class="field">Clasificación<select id="dl-fin-kind">${opt('','Elegí una opción',x.kind||'')}${finKinds.map(([k,n])=>opt(k,n,x.kind)).join('')}</select></label>${btn('Guardar clasificación','dl-fin-class-save','','btn btn-primary')}`);
+    dialog.dlFinance={id};
+  }
+  function financePay(id){
+    const x=(state.financeEntries||[]).find(e=>e.id===id&&!e.paidAt);if(!x)return;
+    modal('Registrar pago externo',`<p>${esc(x.name)} · ${price(x.amount)}</p><p>Solo pagos ya hechos fuera de la caja del local.</p><label class="field">Medio<select id="dl-fin-method">${finPayments.map(([k,n])=>opt(k,n,'transfer')).join('')}</select></label>${btn('Confirmar pago externo','dl-fin-pay-save','','btn btn-primary')}`);
+    dialog.dlFinance={id};
+  }
+  function financeSave(mode){
+    const current=dialog,id=current?.dlFinance?.id,name=value('dl-fin-name').trim(),amount=finMoney(value('dl-fin-amount')),kind=value('dl-fin-kind'),due=value('dl-fin-due'),method=value('dl-fin-method');
+    if(!id||rolePreview)return;
+    if(mode==='create'&&(!name||name.length>160||!amount||!finKinds.slice(0,2).some(x=>x[0]===kind)||method&&!finPayments.some(x=>x[0]===method)))return toast('Completa concepto, monto y datos del gasto.');
+    if(mode==='class'&&!finKinds.some(x=>x[0]===kind))return toast('Elegí una clasificación.');
+    if(mode==='pay'&&!finPayments.some(x=>x[0]===method))return toast('Elegí un medio de pago externo.');
+    void commitCashChange(current,latest=>{
+      latest.financeEntries ||= [];latest.financeClass ||= {};
+      if(mode==='create'){
+        if(latest.financeEntries.some(x=>x.id===id))return;
+        latest.financeEntries.push({id,name,amount,kind,due,date:Date.now(),method:method||null,paidAt:method?Date.now():null});
+      }else if(mode==='class'){
+        if(!latest.shifts.some(s=>(s.expenses||[]).some(x=>x.id===id)))return toast('El egreso no está disponible.');
+        latest.financeClass[id]=kind;
+      }else{
+        const entry=latest.financeEntries.find(e=>e.id===id);
+        if(!entry||entry.paidAt)return toast('La cuenta ya se pagó o no está disponible.');
+        entry.method=method;entry.paidAt=Date.now();
+      }
+      if(!persistCash(latest))return;
+      closeDialog();render();toast('Registro guardado.');
+    });
+  }
+  function financeExport(){
+    const d=financeData(),num=n=>(n/100).toFixed(2);
+    const lines=[['Fecha local','Registro','Detalle','Clasificación o medio','Monto HNL']];
+    for(const s of d.sales)for(const m of s.methods||[])lines.push([dayOf(s.date),'Ingreso cobrado',s.id,m.name,num(m.amount)]);
+    for(const x of d.drawer)lines.push([dayOf(x.date),'Egreso de caja',x.reason,finLabel(x.kind),num(x.amount)]);
+    for(const x of d.ledger)lines.push([dayOf(x.date),'Cuenta registrada',x.name,finLabel(x.kind),num(x.amount)]);
+    for(const x of d.outside)lines.push([dayOf(x.paidAt),'Pago fuera de caja',x.name,finLabel(x.method,finPayments),num(x.amount)]);
+    const csvCell=v=>{const raw=String(v);const safe=/^\s*[=+\-@]/.test(raw)?("'"+raw):raw;return '"'+safe.replace(/"/g,'""')+'"';};
+    const url=URL.createObjectURL(new Blob(['\ufeff'+lines.map(l=>l.map(csvCell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));
+    const a=document.createElement('a');a.href=url;a.download='dvolada-contabilidad.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+
+  function renderDock(){const d=state.dockPrefs,allowed=m=>!rolePreview||m[0]!=='finance'&&rolePreview.includes(m[0]);const pinned=d.ids.map(id=>modes.find(m=>m[0]===id)).filter(m=>m&&allowed(m));const extra=modes.filter(m=>!d.ids.includes(m[0])&&allowed(m));dock.dataset.width=dockWidth(d);dock.classList.toggle('dl-floating',d.mode==='floating');dock.classList.toggle('dl-hidden',d.mode==='hidden');dock.classList.toggle('dl-icons',!d.labels);const nav=([id,ico,label])=>`<button data-action="navigate" data-to="${id}" class="dock-btn ${state.active===id?'active':''}" title="${esc(label)}" aria-current="${state.active===id?'page':'false'}"><span class="dock-icon">${ico}</span><span>${esc(label)}</span></button>`;dock.innerHTML='<div class="dock-track">'+pinned.map(nav).join('')+`<button class="dock-btn" data-action="dl-more" title="Más opciones" aria-expanded="${more}"><span class="dock-icon">⋯</span><span>Más opciones</span></button></div>${more?`<div class="dl-more">${extra.map(nav).join('')||'<span class="muted small">No hay más módulos</span>'}</div>`:''}`;}
+  render=function(){init();syncTables();const v=state.active;if(rolePreview&&(v==='finance'||!rolePreview.includes(v))){state.active=rolePreview.find(r=>r!=='finance')||'home';}if(state.active==='finance'){save();el.innerHTML=financeView();}else if(state.active==='catalog'){save();el.innerHTML=catalogView();}else oldRender();renderDock();updateRestaurantBrand();const sync=document.getElementById('sync-status');if(sync)sync.textContent='Demo · Datos locales';const top=document.querySelector('.top-actions');if(top){const old=top.querySelector('.dl-notify');old?.remove();const box=document.createElement('div');box.className='dl-notify';box.innerHTML=`${rolePreview?btn('Salir de vista de rol','dl-role-exit','','btn btn-subtle'):''}<button class="btn btn-subtle" aria-label="Notificaciones" data-action="dl-bell">🔔 ${state.alerts.filter(n=>!n.read).length||''}</button>${alertOpen?`<div class="dl-alert-list"><h3>Notificaciones</h3>${state.alerts.slice(0,12).map(n=>`<button class="dl-alert" data-action="dl-open-notice" data-id="${esc(n.id)}"><b>${esc(n.text)}</b><small>${shortDate(n.date)}</small></button>`).join('')||'<p>Sin avisos.</p>'}${btn('Marcar como leídas','dl-read','','btn btn-subtle')}</div>`:''}`;top.prepend(box);}};
   function openShift(){modal('Apertura de caja',`<p class="muted">Registra el fondo inicial antes de tomar pedidos.</p>${field('Responsable','dl-cashier','Administrador demo')}${field('Fondo inicial (L)','dl-opening','0','number','min="0" step=".01"')}${field('Observaciones','dl-shift-note','')}${btn('Confirmar apertura','dl-confirm-open','','btn btn-primary')}`);}
   let cashBusy=false;
   const expenseCategories=[['compra','Compra'],['pago','Pago'],['otro','Otro egreso']];
@@ -616,7 +731,7 @@ document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement
         }
         const p=paymentPlan();
         if(!p||p.invalid||JSON.stringify(p)!==JSON.stringify(initial))return toast('El pago cambió. Verifica y confirma otra vez.');
-        const sale={id:'R-'+uid().slice(0,12),date:Date.now(),amount:p.amount,allocations:p.alloc,methods:p.methods,shift:state.shift.id,cashier:state.shift.cashier,restaurant:{...state.profile}};
+        const sale={id:'R-'+uid().slice(0,12),date:Date.now(),amount:p.amount,allocations:costingForPayment(p.alloc),methods:p.methods,shift:state.shift.id,cashier:state.shift.cashier,restaurant:{...state.profile}};
         state.sales.push(sale);
         try{syncTables();localStorage.setItem(STORE,JSON.stringify(state));}
         catch{state.sales.pop();syncTables();return toast('No se guardó el pago. No se imprimió recibo.');}
@@ -630,15 +745,25 @@ document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement
   function receiptHTML(s){const p=s.restaurant||state.profile;const rows=s.allocations.map(x=>`<tr><td>1</td><td>${esc(x.name)}</td><td>${price(x.amount)}</td></tr>`).join('');const methods=s.methods.map(m=>`<div class="r"><span>${esc(m.name)}</span><b>${price(m.amount)}</b></div>${m.name==='Efectivo'?`<div class="r"><span>Recibido</span><span>${price(m.received)}</span></div><div class="r"><span>Cambio</span><span>${price(m.received-m.amount)}</span></div>`:''}`).join('');return `<!doctype html><html lang="es"><meta charset="utf-8"><title>Recibo ${esc(s.id)}</title><style>@page{margin:0}*{box-sizing:border-box}body{margin:0;width:80mm;max-width:100%;padding:3mm 4mm;font:10pt Arial;color:#111;background:#fff}header,footer{text-align:center}h1{font-size:17pt;margin:2mm 0}h2{font-size:11pt;text-align:center}p{margin:1mm 0}hr{border:0;border-top:1px dashed #333;margin:2mm 0}table{width:100%;font-size:9pt;border-collapse:collapse}th,td{text-align:left;padding:1mm 0;vertical-align:top}th:last-child,td:last-child{text-align:right}.r{display:flex;justify-content:space-between;gap:2mm}.total{font-size:15pt;font-weight:bold}.powered{display:flex;justify-content:center;align-items:center;gap:2mm;font-size:7pt;margin-top:3mm}.powered img{width:24mm;max-height:9mm;object-fit:contain;filter:grayscale(1)}.restaurant-logo{max-width:35mm;max-height:20mm;object-fit:contain;filter:grayscale(1)}</style><body><header>${p.logo&&/^data:image\/(?:png|jpeg|webp);base64,/.test(p.logo)?`<img class="restaurant-logo" src="${esc(p.logo)}" alt="">`:''}<h1>${esc(p.name)}</h1><p>${esc(p.address||'')}</p><p>${esc(p.phone||'')} ${p.rtn?'RTN: '+esc(p.rtn):''}</p></header><hr><h2>RECIBO DE VENTA</h2><div class="r"><span>Recibo N.º</span><b>${esc(s.id)}</b></div><p>${esc(shortDate(s.date))}</p><p>Atendió: ${esc(s.cashier)}</p><hr><table><thead><tr><th>Cant.</th><th>Producto</th><th>Total</th></tr></thead><tbody>${rows}</tbody></table><hr><div class="r total"><span>TOTAL</span><span>${price(s.amount)}</span></div><hr>${methods}<hr><footer><p><b>${esc(p.thanks||'¡Gracias por preferirnos!')}</b></p><small>Comprobante no fiscal · DEMO</small><div class="powered">Powered by <img src="${esc(originalLogo)}" alt="Dvolada Local"></div></footer></body></html>`;}
   function printReceipt(s){const frame=document.createElement('iframe');frame.style.cssText='position:fixed;left:-10000px;width:80mm;height:180mm;border:0';frame.title='Recibo térmico';frame.onload=async()=>{try{await Promise.all([...frame.contentDocument.images].map(i=>i.decode().catch(()=>{})));frame.contentWindow.addEventListener('afterprint',()=>frame.remove(),{once:true});frame.contentWindow.focus();frame.contentWindow.print();}catch{toast('No se pudo imprimir. Usa Reimprimir.');frame.remove();}};frame.srcdoc=receiptHTML(s);document.body.appendChild(frame);}
   function warnCheckout(){if(!state.activeShift)return toast('Abre caja primero');if(!state.cart.length)return;const req=required(state.cart);const bad=req.filter(x=>!ingredient(x.id)||available(ingredient(x.id))<x.qty);if(bad.length){modal('Inventario insuficiente',`<p>Verifica si tienes físicamente los ingredientes. El pedido puede continuar dejando una excepción registrada.</p>${bad.map(x=>`<div class="status-row"><b>${esc(ingredient(x.id)?.name||'Ingrediente')}</b><span class="pill red">Necesario ${fmtQty(x.qty)} · Disponible ${fmtQty(ingredient(x.id)?available(ingredient(x.id)):0)}</span></div>`).join('')}${field('Motivo para continuar','dl-stock-reason','Compra pendiente de registrar')}${btn('Cancelar','dl-close','','btn btn-subtle')}${btn('Continuar pedido','dl-force-order','','btn btn-primary')}`);return;}createOrder('');}
-  function createOrder(reason){if(!state.activeShift||!state.cart.length)return;const table=state.posDest==='table'?state.selectedTable:null;if(table&&!state.tables.some(t=>t.id===table))return toast('Selecciona una mesa válida');if(state.cart.some(x=>!state.products.find(p=>p.id===x.id&&!p.paused)))return toast('Retira los productos pausados');const req=required(state.cart);if(req.some(x=>!ingredient(x.id)))return toast('La receta contiene un ingrediente inexistente');const o={id:'L-'+uid().slice(0,12),origin:table?'local':'takeaway',table,items:state.cart.map(i=>({...i})),created:Date.now(),status:'new',recipeReserved:req,override:reason||null,cashier:state.shift.cashier};state.orders.unshift(o);state.cart=[];lastRepeat=Date.now();notify(o,'new');closeDialog();state.active='orders';render();}
+  function createOrder(reason){if(!state.activeShift||!state.cart.length)return;const table=state.posDest==='table'?state.selectedTable:null;if(table&&!state.tables.some(t=>t.id===table))return toast('Selecciona una mesa válida');if(state.cart.some(x=>!state.products.find(p=>p.id===x.id&&!p.paused)))return toast('Retira los productos pausados');const req=required(state.cart);if(req.some(x=>!ingredient(x.id)))return toast('La receta contiene un ingrediente inexistente');const o={id:'L-'+uid().slice(0,12),origin:table?'local':'takeaway',table,items:state.cart.map(i=>({...i,financeUnitCost:dishCost(state.products.find(p=>p.id===i.id))})),created:Date.now(),status:'new',recipeReserved:req,override:reason||null,cashier:state.shift.cashier};state.orders.unshift(o);state.cart=[];lastRepeat=Date.now();notify(o,'new');closeDialog();state.active='orders';render();}
   function editIngredient(id){const i=ingredient(id);modal(i?'Editar ingrediente':'Nuevo ingrediente',`${field('Nombre','dl-ing-name',i?.name||'')}${i?`<p class="muted">Unidad: ${esc(i.unit)}</p>`:`<label class="field">Unidad base<select id="dl-ing-unit">${['unidad','g','ml'].map(x=>opt(x,x,'unidad')).join('')}</select></label>`}${field('Stock mínimo','dl-ing-min',i?.min??0,'number','min="0" step=".001"')}${btn('Guardar','dl-save-ingredient',`data-id="${esc(id||'')}"`,'btn btn-primary')}`);}
   function editProduct(id){const p=state.products.find(x=>x.id===id);modal(p?'Editar producto':'Agregar producto',`${field('Nombre','dl-product-name',p?.name||'')}${field('Precio (L)','dl-product-price',p?(p.price/100).toFixed(2):'','number','min="0" step=".01"')}<label class="field">Categoría<select id="dl-product-category">${['Comidas','Bebidas','Extras','Combos'].map(x=>opt(x,x,p?.category||'Comidas')).join('')}</select></label><h3>Receta por porción</h3><div class="dl-recipe">${state.ingredients.map(i=>`<label class="field">${esc(i.name)} (${esc(i.unit)})<input class="input" type="number" min="0" step=".001" data-recipe-id="${esc(i.id)}" value="${p?.recipe?.find(x=>x.id===i.id)?.qty||0}"></label>`).join('')}</div>${btn('Guardar producto','dl-save-product',`data-id="${esc(id||'')}"`,'btn btn-primary')}`);}
   function editStaff(id){const u=state.staff.find(x=>x.id===id);modal('Perfil de empleado (demo)',`${field('Nombre','dl-staff-name',u?.name||'')}${field('Rol','dl-staff-role',u?.role||'Cocina')}<h3>Paneles visibles</h3>${modes.map(([k,ico,n])=>`<label class="dl-check"><input type="checkbox" data-panel-id="${k}" ${u?.panels?.includes(k)?'checked':''}>${esc(n)}</label>`).join('')}${btn('Guardar perfil','dl-save-staff',`data-id="${esc(id||'')}"`,'btn btn-primary')}<p class="muted tiny">Simulación local, no autorización real.</p>`);}
   act=function(action,t){const id=t.dataset.id;
+    if(rolePreview&&(action.startsWith('dl-fin-')||action==='navigate'&&t.dataset.to==='finance'))return toast('Contabilidad: solo administración en esta vista.');
     if(rolePreview&&['dl-save-profile','dl-save-staff','dl-save-product','dl-save-ingredient','dl-confirm-payment','dl-confirm-expense','dl-confirm-close'].includes(action))return toast('Vista de rol: sin operaciones administrativas');
     switch(action){
       case 'navigate':if(rolePreview&&!rolePreview.includes(t.dataset.to))return;more=false;alertOpen=false;state.active=t.dataset.to;render();return;
       case 'dl-more':more=!more;render();return;
+      case 'dl-fin-period':{const a=value('dl-fin-from'),b=value('dl-fin-to');if(a&&b&&a>b)return toast('La fecha Desde no puede ser posterior a Hasta.');finFrom=a;finTo=b;render();return;}
+      case 'dl-fin-all':finFrom='';finTo='';render();return;
+      case 'dl-fin-add':financeEntry();return;
+      case 'dl-fin-class':financeClass(id);return;
+      case 'dl-fin-pay':financePay(id);return;
+      case 'dl-fin-save':financeSave('create');return;
+      case 'dl-fin-class-save':financeSave('class');return;
+      case 'dl-fin-pay-save':financeSave('pay');return;
+      case 'dl-fin-export':financeExport();return;
       case 'dl-bell':alertOpen=!alertOpen;render();return;
       case 'dl-read':state.alerts.forEach(n=>n.read=true);render();return;
       case 'dl-open-notice':{const n=state.alerts.find(x=>x.id===id);if(n){n.read=true;state.active=n.type==='new'?'kitchen':'orders';alertOpen=false;render();}return;}
