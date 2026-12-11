@@ -1,0 +1,185 @@
+// A dedicated Worker + dedicated D1 installation. No authorization based on the UI.
+const C='__Host-dl-equipo', life=28800, enc=new TextEncoder();
+const hex=b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('');
+const random=n=>hex(crypto.getRandomValues(new Uint8Array(n)));
+const hash=async x=>hex(await crypto.subtle.digest('SHA-256',enc.encode(x)));
+const code=/^[0-9a-f]{48}$/, id=/^[0-9a-f-]{36}$/, handle=/^[a-z0-9][a-z0-9._-]{2,31}$/, clinic=/^[a-z][a-z0-9-]{2,63}$/, tag=/^[a-z0-9-]{1,36}$/;
+const allow=(s,...roles)=>roles.includes(s.role);
+const parse=(x,max)=>typeof x==='string'?x.trim().slice(0,max+1):'';
+const safe=(x,max)=>typeof x==='string'&&x.length>=1&&x.length<=max&&!/[\x00-\x1f\x7f]/.test(x);
+const cents=x=>Number.isSafeInteger(x)&&x>=0&&x<=1e9;
+const cookie=(v,n=life)=>C+'='+v+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+n;
+const raw=r=>{const a=(r.headers.get('Cookie')||'').split(';').map(v=>v.trim()).filter(v=>v.startsWith(C+'='));return a.length===1&&/^[0-9a-f]{64}$/.test(a[0].slice(C.length+1))?a[0].slice(C.length+1):null;};
+const common={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'same-origin','Cross-Origin-Resource-Policy':'same-origin','X-Frame-Options':'DENY'};
+const data=(obj,status=200,more={})=>new Response(JSON.stringify(obj),{status,headers:{...common,...more,'Content-Type':'application/json; charset=utf-8','Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'"}});
+const bad=(status,error)=>data({error},status);
+const unauthorized=()=>bad(401,'Iniciá sesión para continuar.');
+const blocked=()=>bad(403,'Tu cuenta no tiene permiso para esta acción.');
+const collide=()=>bad(409,'La operación cambió o ya fue registrada. Actualizá antes de continuar.');
+const invalid=()=>bad(422,'Revisá los datos ingresados.');
+async function body(r){
+ if(r.headers.get('Content-Type')!=='application/json'||!r.body)return null;
+ const len=r.headers.get('content-length');if(len&&Number(len)>4096)return null;
+ const stream=r.body.getReader(),read=new TextDecoder();let n=0,s='';
+ for(;;){const x=await stream.read();if(x.done)break;n+=x.value.length;if(n>4096){await stream.cancel();return null;}s+=read.decode(x.value,{stream:true});}
+ try{const x=JSON.parse(s+read.decode());return x&&typeof x==='object'&&!Array.isArray(x)?x:null;}catch{return null;}
+}
+const changes=x=>x.meta.changes;
+const invalidCode=(supplied,stored)=>{let d=supplied.length^stored.length;for(let i=0;i<supplied.length;i++)d|=supplied.charCodeAt(i)^(stored.charCodeAt(i)||0);return d!==0;};
+const stamp=()=>Math.floor(Date.now()/1000);
+const requested=(d)=>typeof d?.op==='string'&&id.test(d.op);
+function page(html){
+ const nonce=random(18);
+ return new Response(html.replaceAll('%%NONCE%%',nonce),{headers:{...common,'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':`default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; img-src 'self' data:`}});
+}
+export function buildCommercial(html){
+ return {async fetch(r,e){
+ const now=stamp(),u=new URL(r.url),p=u.pathname,db=e.LOCAL_DB;
+ if(!db||!e.LOCAL_LOGIN_LIMIT||!clinic.test(e.LOCAL_INSTALLATION||''))return bad(503,'Instalación no configurada.');
+ if(r.method!=='GET'&&r.method!=='POST')return bad(405,'Método no disponible.');
+ if(r.method==='POST'&&r.headers.get('Origin')!==u.origin)return blocked();
+ const sql=(s,...args)=>db.prepare(s).bind(...args);
+ try{
+  const configured=await sql('SELECT label FROM installation WHERE singleton=1 AND slug=?',e.LOCAL_INSTALLATION).first();
+  if(!configured)return bad(503,'El almacenamiento no corresponde a este negocio.');
+  if(p==='/'&&r.method==='GET')return page(html);
+  if(!p.startsWith('/api/'))return bad(404,'Ruta no disponible.');
+  const login=p==='/api/login',activate=p==='/api/activate';
+  if((login||activate)&&r.method==='POST'){
+   const allowed=await e.LOCAL_LOGIN_LIMIT.limit({key:e.LOCAL_INSTALLATION+':'+(r.headers.get('CF-Connecting-IP')||'local')});
+   if(!allowed.success)return bad(429,'Esperá un minuto antes de intentar otra vez.');
+   const d=await body(r),user=parse(d?.user,32).toLowerCase(),credential=d?.credential;
+   if(!handle.test(user)||typeof credential!=='string'||!code.test(credential))return unauthorized();
+   const a=await sql('SELECT id,verifier,role,pending,expires FROM employees WHERE username=? AND active=1',user).first();
+   const verified=await hash(credential);
+   if(!a||invalidCode(verified,a.verifier)||!!a.pending!==activate||(activate&&a.expires<=now))return unauthorized();
+   if(activate){
+    // The permanent secret is also generated randomly (192 bits), never user-chosen.
+    const secret=random(24);
+    const next=await sql('UPDATE employees SET verifier=?,pending=0,expires=NULL WHERE id=? AND verifier=? AND pending=1 AND active=1 AND expires>?',await hash(secret),a.id,verified,now).run();
+    if(!changes(next))return collide();
+    return data({credential:secret},201);
+   }
+   const t=random(32);
+   const old=raw(r);
+   const ops=[sql('DELETE FROM sessions WHERE expires<=?',now)];
+   if(old)ops.push(sql('DELETE FROM sessions WHERE digest=?',await hash(old)));
+   ops.push(sql('INSERT INTO sessions(digest,employee,expires) SELECT ?,id,? FROM employees WHERE id=? AND verifier=? AND pending=0 AND active=1',await hash(t),now+life,a.id,verified));
+   const out=await db.batch(ops);
+   if(!changes(out.at(-1)))return unauthorized();
+   return data({ok:true},200,{'Set-Cookie':cookie(t)});
+  }
+  const token=raw(r);if(!token)return unauthorized();
+  const digest=await hash(token);
+  const actor=await sql('SELECT e.id,e.role,e.label FROM sessions s JOIN employees e ON e.id=s.employee WHERE s.digest=? AND s.expires>? AND e.active=1 AND e.pending=0',digest,now).first();
+  if(!actor)return unauthorized();
+  if(p==='/api/logout'&&r.method==='POST'){
+   await sql('DELETE FROM sessions WHERE digest=?',digest).run();
+   return data({ok:true},200,{'Set-Cookie':cookie('',0)});
+  }
+  if(p==='/api/me'&&r.method==='GET')return data({label:actor.label,role:actor.role,restaurant:configured.label});
+  if(p==='/api/team'){
+   if(!allow(actor,'admin'))return blocked();
+   if(r.method==='GET')return data((await sql('SELECT id,username,label,role,active,pending,expires FROM employees ORDER BY username LIMIT 250').all()).results);
+   const d=await body(r),user=parse(d?.user,32).toLowerCase(),label=parse(d?.label,80),role=d?.role;
+   if(!handle.test(user)||!safe(label,80)||!['caja','cocina'].includes(role))return invalid();
+   const activation=random(24),emp=crypto.randomUUID(),expiry=now+86400;
+   const ops=await db.batch([
+    sql('INSERT OR IGNORE INTO employees(id,username,label,role,verifier,pending,expires) SELECT ?,?,?,?,?,1,? WHERE (SELECT COUNT(*) FROM employees)<250',emp,user,label,role,await hash(activation),expiry),
+    sql("INSERT INTO audit(at,actor,kind,subject) SELECT ?,?,'cuenta.creada',id FROM employees WHERE id=?",now,actor.id,emp)
+   ]);
+   if(!changes(ops[0]))return collide();
+   return data({username:user,activation,expires:expiry},201);
+  }
+  const account=p.match(/^\/api\/team\/([0-9a-f-]{36})\/(disable|reset)$/);
+  if(account&&r.method==='POST'){
+   if(!allow(actor,'admin'))return blocked();
+   const [,emp,action]=account,person=await sql("SELECT username FROM employees WHERE id=? AND role IN ('caja','cocina')",emp).first();
+   if(!person)return bad(404,'Cuenta no disponible.');
+   if(action==='disable'){
+    await db.batch([
+     sql('UPDATE employees SET active=0 WHERE id=?',emp),
+     sql('DELETE FROM sessions WHERE employee=?',emp),
+     sql("INSERT INTO audit(at,actor,kind,subject) VALUES(?,?,'cuenta.bloqueada',?)",now,actor.id,emp)
+    ]);return data({ok:true});
+   }
+   const activation=random(24),expiry=now+86400;
+   await db.batch([
+    sql('UPDATE employees SET active=1,pending=1,verifier=?,expires=? WHERE id=?',await hash(activation),expiry,emp),
+    sql('DELETE FROM sessions WHERE employee=?',emp),
+    sql("INSERT INTO audit(at,actor,kind,subject) VALUES(?,?,'cuenta.reactivada',?)",now,actor.id,emp)
+   ]);return data({username:person.username,activation,expires:expiry});
+  }
+  if(p==='/api/catalog'){
+   if(!allow(actor,'admin','caja'))return blocked();
+   if(r.method==='GET')return data((await sql('SELECT id,label,price,active FROM products WHERE active=1 ORDER BY label LIMIT 250').all()).results);
+   if(!allow(actor,'admin'))return blocked();
+   const d=await body(r),key=d?.id,label=parse(d?.label,90),price=d?.price;
+   if(typeof key!=='string'||!tag.test(key)||!safe(label,90)||!cents(price)||price<1||price>100000000)return invalid();
+   const result=await db.batch([
+    sql('INSERT INTO products(id,label,price) SELECT ?,?,? WHERE (SELECT COUNT(*) FROM products)<250 OR EXISTS(SELECT 1 FROM products WHERE id=?) ON CONFLICT(id) DO UPDATE SET label=excluded.label,price=excluded.price',key,label,price,key),
+    sql("INSERT INTO audit(at,actor,kind,subject) SELECT ?,?,'producto.guardado',id FROM products WHERE id=?",now,actor.id,key)
+   ]);
+   return changes(result[0])?data({ok:true}):collide();
+  }
+  if(p==='/api/shift'){
+   if(!allow(actor,'admin','caja'))return blocked();
+   if(r.method==='GET')return data(await sql(`SELECT s.id,s.opening,s.opened,s.opening+COALESCE((SELECT SUM(amount) FROM receipts WHERE shift_id=s.id AND method='efectivo'),0) AS expected FROM shifts s WHERE s.closed IS NULL`).first());
+   const d=await body(r);if(!requested(d)||!cents(d.opening))return invalid();
+   const v=await sql('INSERT OR IGNORE INTO shifts(id,opened,opened_by,opening) VALUES(?,?,?,?)',d.op,now,actor.id,d.opening).run();
+   return changes(v)?data({id:d.op},201):collide();
+  }
+  if(p==='/api/shift/close'&&r.method==='POST'){
+   if(!allow(actor,'admin','caja'))return blocked();
+   const d=await body(r);if(typeof d?.shift!=='string'||!id.test(d.shift)||!cents(d.counted)||!cents(d.expected))return invalid();
+   const v=await sql(`UPDATE shifts SET closed=?,closed_by=?,counted=?,expected=? WHERE id=? AND closed IS NULL AND
+    opening+COALESCE((SELECT SUM(amount) FROM receipts WHERE shift_id=shifts.id AND method='efectivo'),0)=?
+    AND NOT EXISTS(SELECT 1 FROM orders WHERE shift=shifts.id AND status NOT IN ('cobrado','cancelado'))`,now,actor.id,d.counted,d.expected,d.shift,d.expected).run();
+   return changes(v)?data({ok:true}):collide();
+  }
+  if(p==='/api/orders'){
+   if(r.method==='GET'){
+    // Deliberately omit all prices from the kitchen response.
+    const cols=actor.role==='cocina'?'id,label,qty,destination,status,created':'id,label,qty,destination,status,created,unit';
+    const out=await sql('SELECT '+cols+' FROM orders WHERE shift=(SELECT id FROM shifts WHERE closed IS NULL) AND status IN (?,?,?) ORDER BY created DESC,id LIMIT 150','pendiente','preparando','listo').all();
+    return data(out.results);
+   }
+   if(!allow(actor,'admin','caja'))return blocked();
+   const d=await body(r),dest=parse(d?.destination,60);
+   if(!requested(d)||typeof d.product!=='string'||!tag.test(d.product)||!Number.isInteger(d.qty)||d.qty<1||d.qty>99||!safe(dest,60))return invalid();
+   const result=await sql(`INSERT OR IGNORE INTO orders(id,shift,created,created_by,product,label,unit,qty,destination,status,changed_by,changed)
+    SELECT ?,s.id,?,?,p.id,p.label,p.price,?,?,'pendiente',?,? FROM products p CROSS JOIN shifts s
+    WHERE p.id=? AND p.active=1 AND s.closed IS NULL AND (SELECT COUNT(*) FROM orders WHERE shift=s.id AND status IN ('pendiente','preparando','listo'))<150`,d.op,now,actor.id,d.qty,dest,actor.id,now,d.product).run();
+   return changes(result)?data({id:d.op},201):collide();
+  }
+  const action=p.match(/^\/api\/orders\/([0-9a-f-]{36})\/(prepare|ready|pay|cancel)$/);
+  if(action&&r.method==='POST'){
+   const [,order,step]=action;
+   if(step==='pay'){
+    if(!allow(actor,'admin','caja'))return blocked();
+    const d=await body(r);if(!requested(d)||!cents(d.amount)||!['efectivo','tarjeta','transferencia'].includes(d.method))return invalid();
+    const result=await sql(`INSERT OR IGNORE INTO receipts(id,order_id,shift_id,cashier,created,amount,method)
+     SELECT ?,o.id,o.shift,?,?,o.unit*o.qty,? FROM orders o JOIN shifts s ON s.id=o.shift
+     WHERE o.id=? AND o.status='listo' AND o.unit*o.qty=? AND s.closed IS NULL`,d.op,actor.id,now,d.method,order,d.amount).run();
+    return changes(result)?data({receipt:d.op},201):collide();
+   }
+   if(step==='cancel'){
+    if(!allow(actor,'admin','caja'))return blocked();
+    const result=await sql("UPDATE orders SET status='cancelado',changed_by=?,changed=? WHERE id=? AND status='pendiente' AND shift=(SELECT id FROM shifts WHERE closed IS NULL)",actor.id,now,order).run();
+    return changes(result)?data({ok:true}):collide();
+   }
+   if(!allow(actor,'admin','cocina'))return blocked();
+   const before=step==='prepare'?'pendiente':'preparando',after=step==='prepare'?'preparando':'listo';
+   const result=await sql('UPDATE orders SET status=?,changed_by=?,changed=? WHERE id=? AND status=? AND shift=(SELECT id FROM shifts WHERE closed IS NULL)',after,actor.id,now,order,before).run();
+   return changes(result)?data({ok:true}):collide();
+  }
+  if(p==='/api/report'&&r.method==='GET'){
+   if(!allow(actor,'admin'))return blocked();
+   const shifts=(await sql('SELECT id,opened,opening,closed,counted,expected FROM shifts ORDER BY opened DESC LIMIT 30').all()).results;
+   const receipts=(await sql('SELECT id,order_id,amount,method,created FROM receipts ORDER BY created DESC LIMIT 60').all()).results;
+   return data({shifts,receipts});
+  }
+  return bad(404,'Operación no disponible.');
+ }catch{return bad(503,'Servicio no disponible. No vuelvas a cobrar sin revisar el estado del pedido.');}
+ }};
+}

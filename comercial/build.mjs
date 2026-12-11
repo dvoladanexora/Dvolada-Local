@@ -1,0 +1,4 @@
+import {readFileSync,writeFileSync} from 'node:fs';
+const read=f=>readFileSync(new URL(f,import.meta.url),'utf8');
+const source=read('./worker.mjs')+'\nexport default buildCommercial('+JSON.stringify(read('./panel.html'))+');\n';
+writeFileSync(new URL('./worker.generated.mjs',import.meta.url),source);

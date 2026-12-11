@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dvolada Local · Pruebas por negocio</title>
+<style nonce="%%NONCE%%">
+:root{font:16px system-ui;color:#fff;background:#0b1423;color-scheme:dark}*{box-sizing:border-box}body{max-width:980px;margin:auto;padding:17px}h1,h2{margin:.4em 0}.muted{color:#b7c5de}.stack{display:grid;gap:.7em;margin:.75em 0}.actions{display:flex;flex-wrap:wrap;gap:.6em;margin:.5em 0}section{padding:1em;background:#152238;border:1px solid #64729d;border-radius:14px;margin:.7em 0;min-width:0}label{display:grid;gap:.25em}button,input,select{font:inherit;padding:.53em;border:1px solid #9baed2;border-radius:8px;min-height:44px;max-width:100%}button{background:#204577;color:#fff;cursor:pointer}button:disabled{opacity:.5}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid orange;outline-offset:2px}input[readonly]{width:100%}strong{overflow-wrap:anywhere}.grid{display:grid;gap:1em;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr))}@media(max-width:480px){body{padding:10px}}
+</style></head>
+<body><header><h1>Dvolada Local</h1><p class="muted">Piloto de operación compartida · solo datos ficticios</p></header><p id="notice" role="status" aria-live="polite"></p><main id="app"></main>
+<script nonce="%%NONCE%%">
+'use strict';
+const $=id=>document.getElementById(id),app=$('app'),notice=$('notice');
+let viewer=null,epoch=0,working=false,currentView='';
+const make=(tag,text)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;return e;};
+const button=(text,fn)=>{const b=make('button',text);b.type='button';b.addEventListener('click',()=>void invoke(fn,b));return b;};
+const money=n=>'L '+(n/100).toFixed(2);
+const cents=raw=>/^\d{1,7}(?:\.\d{1,2})?$/.test(raw)?Math.round(Number(raw)*100):null;
+const uuid=()=>crypto.randomUUID(),msg=s=>{notice.textContent=s;};
+function field(label,type='text',value=''){
+ const lab=make('label',label),input=make('input');input.type=type;input.value=value;lab.append(input);return [lab,input];
+}
+function select(label,options){
+ const lab=make('label',label),s=make('select');for(const [v,t] of options){const o=make('option',t);o.value=v;s.append(o);}lab.append(s);return [lab,s];
+}
+function card(title){
+ const e=make('section');e.append(make('h2',title));return e;
+}
+async function req(path,body){
+ const response=await fetch('/api/'+path,{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(12000),...(body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});
+ const d=await response.json();
+ if(!response.ok){const e=Error(d.error||'Operación no disponible.');e.status=response.status;throw e;}
+ return d;
+}
+async function invoke(fn,b){
+ if(working)return;working=true;if(b)b.disabled=true;msg('');
+ try{await fn();}
+ catch(e){if(e.status===401&&viewer){viewer=null;showLogin();}msg(e.message||'No se pudo completar.');}
+ finally{working=false;if(b)b.disabled=false;}
+}
+function secret(parent,title,value,next){
+ parent.replaceChildren(make('h2',title));
+ const [lab,input]=field('Código visible una sola vez','text',value);input.readOnly=true;
+ parent.append(lab,make('p','Guardalo en un gestor de contraseñas. No lo compartás con otros empleados.'),button('Continuar',next));
+}
+function showLogin(){
+ epoch++;currentView='';app.replaceChildren();
+ const sign=card('Entrar a tu negocio'),activation=card('Activar cuenta individual'),grid=make('div');grid.className='grid';
+ for(const [box,path,caption] of [[sign,'login','Iniciar sesión'],[activation,'activate','Activar cuenta']]){
+  const [ul,u]=field('Usuario'),[pl,p]=field(path==='login'?'Código de acceso':'Código de activación','password');u.autocomplete='username';p.autocomplete=path==='login'?'current-password':'one-time-code';
+  const form=make('form');form.className='stack';
+  const submit=make('button',caption);submit.type='submit';form.append(ul,pl,submit);
+  form.addEventListener('submit',e=>{e.preventDefault();void invoke(async()=>{
+   const result=await req(path,{user:u.value,credential:p.value.trim()});p.value='';
+   if(path==='activate'){sign.hidden=true;secret(box,'Tu nuevo código de acceso',result.credential,()=>showLogin());}
+   else{viewer=await req('me');await dashboard();}
+  },submit);});
+  box.append(form);
+ }
+ grid.append(sign,activation);app.append(grid);
+}
+function nav(view){
+ const bar=make('div');bar.className='actions';
+ for(const [id,name] of [['inicio','Operación'],...(viewer.role==='admin'?[['personal','Personal'],['catalogo','Menú'],['reporte','Reporte']]:[])]){
+  if(id===view)continue;bar.append(button(name,()=>dashboard(id)));
+ }
+ bar.append(button('Cerrar sesión',async()=>{await req('logout',{});viewer=null;showLogin();}));return bar;
+}
+async function dashboard(view='inicio'){
+ const mine=++epoch;currentView=view;const target=make('div');
+ target.append(make('h2',viewer.restaurant),make('p',viewer.label+' · '+viewer.role),nav(view));
+ if(view==='personal')await team(target);
+ else if(view==='catalogo')await catalog(target);
+ else if(view==='reporte')await report(target);
+ else await operation(target);
+ if(mine===epoch)app.replaceChildren(target);
+}
+async function team(target){
+ const box=card('Cuentas del personal'),newBox=card('Crear empleado');
+ const [ul,u]=field('Usuario nuevo'),[nl,n]=field('Nombre del empleado'),[rl,role]=select('Permiso',[['caja','Caja'],['cocina','Cocina']]);
+ const fields=make('div');fields.className='stack';fields.append(ul,nl,rl,button('Crear cuenta',async()=>{
+  const x=await req('team',{user:u.value,label:n.value,role:role.value});
+  secret(newBox,'Activación de '+x.username,x.activation,()=>dashboard('personal'));
+ }));
+ newBox.append(fields);
+ for(const x of await req('team')){
+  const row=make('section');row.append(make('strong',x.label+' · '+x.username),make('p',x.role+' · '+(x.pending?'Por activar':x.active?'Activa':'Bloqueada')));
+  if(x.role!=='admin'){
+   const controls=make('div');controls.className='actions';
+   if(x.active)controls.append(button('Bloquear '+x.username,async()=>{if(confirm('¿Bloquear esta cuenta y cerrar sus sesiones?')){await req('team/'+x.id+'/disable',{});await dashboard('personal');}}));
+   controls.append(button('Generar activación para '+x.username,async()=>{
+    if(!confirm('¿Invalidar el código anterior y cerrar sus sesiones?'))return;
+    const y=await req('team/'+x.id+'/reset',{});secret(row,'Activación de '+y.username,y.activation,()=>dashboard('personal'));
+   }));row.append(controls);
+  }
+  box.append(row);
+ }
+ target.append(newBox,box);
+}
+async function catalog(target){
+ const box=card('Menú'),[il,id]=field('Código del producto'),[nl,n]=field('Nombre del producto'),[pl,p]=field('Precio en lempiras','number');
+ const fields=make('div');fields.className='stack';fields.append(il,nl,pl,button('Guardar producto',async()=>{await req('catalog',{id:id.value.trim(),label:n.value,price:cents(p.value)});await dashboard('catalogo');}));
+ box.append(fields);
+ for(const x of await req('catalog'))box.append(make('p',x.label+' ('+x.id+') · '+money(x.price)));
+ target.append(box);
+}
+async function report(target){
+ const {shifts,receipts}=await req('report'),box=card('Arqueos y cobros');
+ for(const s of shifts)if(s.closed)box.append(make('p','Cierre '+new Date(s.closed*1000).toLocaleString('es-HN')+' · Esperado '+money(s.expected)+' · Contado '+money(s.counted)));
+ for(const x of receipts)box.append(make('p','Recibo '+x.id.slice(0,8)+' · '+money(x.amount)+' · '+x.method));
+ target.append(box);
+}
+async function operation(target){
+ const kitchen=viewer.role==='cocina';
+ const [orders,shift,products]=await Promise.all([req('orders'),kitchen?null:req('shift'),kitchen?[]:req('catalog')]);
+ if(!kitchen){
+  const cash=card(shift?'Caja abierta':'Caja cerrada'),f=make('div');f.className='stack';
+  if(!shift){const [ol,o]=field('Fondo inicial (L)','number','0');f.append(ol,button('Abrir caja',async()=>{await req('shift',{op:uuid(),opening:cents(o.value)});await dashboard();}));}
+  else{
+   const [cl,c]=field('Efectivo contado (L)','number');
+   f.append(make('p','Efectivo esperado: '+money(shift.expected)),cl,button('Cerrar caja',async()=>{if(confirm('¿Confirmar cierre del turno?')){await req('shift/close',{shift:shift.id,counted:cents(c.value),expected:shift.expected});await dashboard();}}));
+   if(products.length){
+    const [pl,p]=select('Producto',products.map(x=>[x.id,x.label+' · '+money(x.price)])),[ql,q]=field('Cantidad','number','1'),[dl,d]=field('Destino','text','Para llevar');
+    const create=card('Nuevo pedido');create.append(pl,ql,dl,button('Enviar a cocina',async()=>{await req('orders',{op:uuid(),product:p.value,qty:Number(q.value),destination:d.value});await dashboard();}));target.append(create);
+   }else f.append(make('p','El administrador debe agregar productos al menú.'));
+  }
+  cash.append(f);target.append(cash);
+ }
+ const board=card(kitchen?'Comandas de cocina':'Pedidos del turno');board.append(button('Actualizar pedidos',()=>dashboard()));
+ for(const x of orders){
+  const row=make('section');row.append(make('strong',x.qty+' × '+x.label),make('p',x.destination+' · '+x.status));
+  if((kitchen||viewer.role==='admin')&&['pendiente','preparando'].includes(x.status)){
+   const prepare=x.status==='pendiente';row.append(button(prepare?'Preparar pedido':'Marcar listo',async()=>{await req('orders/'+x.id+'/'+(prepare?'prepare':'ready'),{});await dashboard();}));
+  }
+  if(!kitchen&&x.status==='pendiente')row.append(button('Cancelar pedido',async()=>{if(confirm('¿Cancelar antes de preparar?')){await req('orders/'+x.id+'/cancel',{});await dashboard();}}));
+  if(!kitchen&&x.status==='listo'){
+   const amount=x.qty*x.unit,[ml,m]=select('Forma de pago',[['efectivo','Efectivo'],['tarjeta','Tarjeta'],['transferencia','Transferencia']]);
+   row.append(ml,button('Registrar cobro '+money(amount),async()=>{if(confirm('¿Confirmás que el pago ya se recibió por fuera de la app?')){const s=await req('orders/'+x.id+'/pay',{op:uuid(),amount,method:m.value});await dashboard();msg('Recibo '+s.receipt.slice(0,8)+' registrado.');}}));
+  }
+  board.append(row);
+ }
+ if(!orders.length)board.append(make('p','No hay pedidos pendientes.'));
+ target.append(board);
+}
+void invoke(async()=>{try{viewer=await req('me');await dashboard();}catch(e){showLogin();if(e.status!==401)throw e;}});
+</script></body></html>
