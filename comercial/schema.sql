@@ -3,7 +3,7 @@ CREATE TABLE IF NOT EXISTS installation(
   singleton INTEGER PRIMARY KEY CHECK(singleton=1),
   slug TEXT NOT NULL UNIQUE,
   label TEXT NOT NULL,
-  schema_version INTEGER NOT NULL DEFAULT 2 CHECK(schema_version=2)
+  schema_version INTEGER NOT NULL DEFAULT 3 CHECK(schema_version=3)
 );
 CREATE TABLE IF NOT EXISTS employees(
   id TEXT PRIMARY KEY,
@@ -53,16 +53,25 @@ CREATE TABLE IF NOT EXISTS orders(
   shift TEXT NOT NULL REFERENCES shifts(id),
   created INTEGER NOT NULL,
   created_by TEXT NOT NULL REFERENCES employees(id),
-  product TEXT NOT NULL REFERENCES products(id),
-  label TEXT NOT NULL,
-  unit INTEGER NOT NULL CHECK(unit>0),
-  qty INTEGER NOT NULL CHECK(qty BETWEEN 1 AND 99),
+  total INTEGER NOT NULL CHECK(total BETWEEN 1 AND 1000000000),
+  request_hash TEXT NOT NULL,
+  write_nonce TEXT NOT NULL UNIQUE,
   destination TEXT NOT NULL,
   status TEXT NOT NULL CHECK(status IN ('pendiente','preparando','listo','cobrado','cancelado')),
   changed_by TEXT NOT NULL REFERENCES employees(id),
   changed INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS orders_shift_status ON orders(shift,status,created DESC);
+CREATE TABLE IF NOT EXISTS order_items(
+  order_id TEXT NOT NULL REFERENCES orders(id),
+  position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 19),
+  product_id TEXT NOT NULL REFERENCES products(id),
+  label TEXT NOT NULL,
+  unit INTEGER NOT NULL CHECK(unit>0),
+  qty INTEGER NOT NULL CHECK(qty BETWEEN 1 AND 99),
+  PRIMARY KEY(order_id,position),
+  UNIQUE(order_id,product_id)
+);
 CREATE TABLE IF NOT EXISTS receipts(
   id TEXT PRIMARY KEY,
   order_id TEXT NOT NULL UNIQUE REFERENCES orders(id),

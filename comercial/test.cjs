@@ -11,7 +11,8 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
   await db.batch([
    db.prepare('INSERT INTO installation(singleton,slug,label) VALUES(1,?,?)').bind(slug,label),
    db.prepare("INSERT INTO employees(id,username,label,role,verifier,pending) VALUES(?,?,?,'admin',?,0)").bind(owner,'adminnex','Administración QA',ownerHash),
-   db.prepare('INSERT INTO products(id,label,price) VALUES(?,?,?)').bind('baleada','Baleada ficticia',6000)
+   db.prepare('INSERT INTO products(id,label,price) VALUES(?,?,?)').bind('baleada','Baleada ficticia',6000),
+   db.prepare('INSERT INTO products(id,label,price) VALUES(?,?,?)').bind('jugo','Jugo ficticio',3000)
   ]);
  }
  const rate={limit:async()=>({success:true})},eA={LOCAL_DB:A,LOCAL_INSTALLATION:'restaurante-a',LOCAL_LOGIN_LIMIT:rate},eB={...eA,LOCAL_INSTALLATION:'restaurante-b',LOCAL_DB:B};
@@ -51,8 +52,22 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
   const shift=randomUUID(),order=randomUUID();
   const opens=await Promise.all([shift,randomUUID()].map(op=>base('shift',{op,opening:10000},cash)));assert.deepEqual(opens.map(x=>x.status).sort(),[201,409]);
   const active=await (await base('shift',undefined,cash)).json();
-  assert.equal((await base('orders',{op:order,product:'baleada',qty:2,destination:'Mesa 7'},cash)).status,201);
-  const seen=await (await base('orders',undefined,chef)).json();assert.equal(seen[0].qty,2);assert.ok(!Object.hasOwn(seen[0],'unit'));
+  const cart={op:order,lines:[{product:'baleada',qty:1},{product:'jugo',qty:2}],expected:12000,destination:'Mesa 7'};
+  assert.equal((await base('orders',{...cart,lines:[{product:'baleada',qty:1},{product:'baleada',qty:1}]},cash)).status,422);
+  assert.equal((await base('orders',{...cart,lines:[{product:'baleada',qty:1},{product:'no-existe',qty:2}]},cash)).status,409);
+  assert.equal((await base('orders',{...cart,expected:15000},cash)).status,409);
+  assert.deepEqual(await (await base('orders',undefined,chef)).json(),[]);
+  const attempts=await Promise.all([base('orders',cart,cash),base('orders',cart,cash)]);
+  assert.deepEqual(attempts.map(x=>x.status).sort(),[200,201]);
+  assert.equal((await base('orders',{...cart,destination:'Otra mesa'},cash)).status,409);
+  const seen=await (await base('orders',undefined,chef)).json();
+  assert.equal(seen.length,1);assert.deepEqual(seen[0].lines,[{label:'Baleada ficticia',qty:1},{label:'Jugo ficticio',qty:2}]);
+  assert.ok(!Object.hasOwn(seen[0],'total'));assert.ok(seen[0].lines.every(x=>!Object.hasOwn(x,'unit')));
+  const cashCopy=(await (await base('orders',undefined,cash)).json())[0];
+  assert.equal(cashCopy.total,12000);assert.equal(cashCopy.lines[1].unit,3000);
+  assert.equal((await base('catalog',{id:'jugo',label:'Jugo con precio nuevo',price:4000},admin)).status,200);
+  const snapshot=(await (await base('orders',undefined,cash)).json())[0];
+  assert.equal(snapshot.total,12000);assert.equal(snapshot.lines[1].label,'Jugo ficticio');assert.equal(snapshot.lines[1].unit,3000);
   assert.deepEqual(await (await send(eB,'orders',undefined,adminB)).json(),[]);
   assert.equal((await base('orders/'+order+'/prepare',{},cash)).status,403);
   assert.equal((await base('orders/'+order+'/prepare',{},chef)).status,200);
@@ -137,6 +152,11 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
   await p.getByLabel('Motivo del egreso',{exact:true}).fill('Insumos QA');
   await p.getByRole('button',{name:'Registrar egreso',exact:true}).click();
   await p.getByText('Efectivo esperado: L 1500.00',{exact:true}).waitFor();
+  await p.getByLabel('Producto',{exact:true}).selectOption('baleada');
+  await p.getByRole('button',{name:'Agregar al pedido',exact:true}).click();
+  await p.getByLabel('Producto',{exact:true}).selectOption('jugo');
+  await p.getByRole('button',{name:'Agregar al pedido',exact:true}).click();
+  await p.getByText('Total del pedido: L 100.00',{exact:true}).waitFor();
   await p.getByRole('button',{name:'Enviar a cocina',exact:true}).click();
   await p.getByText('Para llevar · pendiente',{exact:true}).waitFor();
   const ordered=(await (await base('orders',undefined,admin)).json())[0];
@@ -145,9 +165,9 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
   await p.getByRole('button',{name:'Actualizar pedidos',exact:true}).click();
   await p.getByLabel('Forma de pago',{exact:true}).selectOption('mixto');
   await p.getByLabel('Efectivo del pago mixto (L)',{exact:true}).fill('20');
-  await p.getByLabel('Tarjeta del pago mixto (L)',{exact:true}).fill('20');
+  await p.getByLabel('Tarjeta del pago mixto (L)',{exact:true}).fill('60');
   await p.getByLabel('Transferencia del pago mixto (L)',{exact:true}).fill('20');
-  await p.getByRole('button',{name:'Registrar cobro L 60.00',exact:true}).click();
+  await p.getByRole('button',{name:'Registrar cobro L 100.00',exact:true}).click();
   await p.getByText('Efectivo esperado: L 1520.00',{exact:true}).waitFor();
   await p.getByLabel('Cómo contar efectivo',{exact:true}).selectOption('bills');
   assert.equal(await p.getByLabel('Billetes de L500',{exact:true}).isVisible(),true);
@@ -169,13 +189,13 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
   pdfSize(closeFile,58);await closurePrint.close();
   await p.getByRole('button',{name:'Comprobantes',exact:true}).click();
   await p.getByRole('heading',{name:'Comprobantes',exact:true}).waitFor();
-  const row=p.locator('section').filter({has:p.getByText(/^Recibo .*L 60\.00 · mixto$/)}).last();
+  const row=p.locator('section').filter({has:p.getByText(/^Recibo .*L 100\.00 · mixto$/)}).last();
   const [receiptPrint]=await Promise.all([p.waitForEvent('popup'),row.getByRole('link',{name:'Imprimir 80 mm',exact:true}).click()]);
   await receiptPrint.getByText('Total recibido',{exact:true}).waitFor();
   const receiptFile=path.join(tmp,'recibo80.pdf');
   await receiptPrint.pdf({path:receiptFile,preferCSSPageSize:true});
   const receiptText=execFileSync('pdftotext',['-layout',receiptFile,'-'],{encoding:'utf8'});
-  assert.match(receiptText,/Baleada ficticia/);assert.match(receiptText,/L 60\.00/);assert.match(receiptText,/Mixto/);
+  assert.match(receiptText,/Baleada ficticia/);assert.match(receiptText,/Jugo con precio nuevo/);assert.match(receiptText,/L 100\.00/);assert.match(receiptText,/Mixto/);
   pdfSize(receiptFile,80);
   if(process.env.DL_PDF_QA_DIR){
    fs.copyFileSync(closeFile,path.join(process.env.DL_PDF_QA_DIR,'cierre58.pdf'));
@@ -183,6 +203,6 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
   }
   assert.deepEqual(errs,[]);
 
-  console.log('PASS 2 D1 and mobile Chromium: accounts, single-use and revocation, separate databases, cashier/kitchen/admin, server prices, mixed payment, race-free expenses, denominations, cash close, authorized 58/80 mm PDFs, audit.');
+  console.log('PASS 2 D1 and mobile Chromium: accounts, single-use and revocation, separate databases, cashier/kitchen/admin, server prices, multi-item order and receipt, immutable prices, mixed payment, race-free expenses, denominations, cash close, authorized 58/80 mm PDFs, audit.');
  }finally{if(b)await b.close();server.close();await dbs.dispose();fs.rmSync(tmp,{recursive:true,force:true});}
 })().catch(e=>{console.error(e);process.exitCode=1;});

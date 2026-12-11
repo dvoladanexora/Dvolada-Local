@@ -1,19 +1,19 @@
 # Piloto de operación compartida · Dvolada Local
 
-Este candidato es **distinto de la demo**. No la reemplaza, no importa datos de `localStorage` y no se desplegó a producción. El entorno de prueba en la nube fue retirado. Solo usar registros ficticios hasta aprobar los pasos de salida.
+Este candidato es **distinto de la demo**. No la reemplaza, no importa datos de `localStorage` y no se desplegó a producción. El entorno comercial publicado es solo Pruebas y usa una D1 de QA independiente. Solo usar registros ficticios hasta aprobar los pasos de salida.
 
 ## Qué está disponible
 
 - **Administración:** configura el menú, agrega empleados de Caja o Cocina, entrega activaciones que vencen en 24 horas, invalida accesos, ve arqueos y cobros. El código permanente es aleatorio y se entrega solo una vez al activarse. Si se pierde, el administrador emite otra activación para el empleado.
-- **Caja:** registra pedidos de un producto con cantidad y destino, cancela solo antes de preparación, abre turno, anota cobros externos en efectivo, tarjeta, transferencia o mixto, registra egresos con motivo y cierra por total o por billetes. No procesa pagos. Caja imprime sus propios recibos y cierres en 58/80 mm; Administración puede reimprimir los del negocio. Son comprobantes internos, no facturas fiscales. El cierre exige que no haya pedidos sin resolver y que el efectivo esperado no haya cambiado.
+- **Caja:** registra pedidos de hasta 20 productos distintos en una sola comanda, con cantidades y destino, cancela solo antes de preparación, abre turno, anota cobros externos en efectivo, tarjeta, transferencia o mixto, registra egresos con motivo y cierra por total o por billetes. No procesa pagos. Caja imprime sus propios recibos y cierres en 58/80 mm; Administración puede reimprimir los del negocio. Son comprobantes internos, no facturas fiscales. El cierre exige que no haya pedidos sin resolver y que el efectivo esperado no haya cambiado.
 - **Cocina:** recibe comandas al actualizar y cambia pendiente → preparando → listo; no recibe precios ni acceso a caja, contabilidad o empleados.
 - D1 guarda el turno, pedidos, recibos y auditoría del empleado en el servidor; dos dispositivos en el mismo negocio consultan el mismo estado. No puede cobrarse dos veces el mismo pedido. Una cuenta bloqueada pierde su sesión y su acceso.
-- Este piloto no trae aún sincronización sin internet, pagos parciales, varios platos por pedido ni impresora fiscal. Esas funciones de la demo todavía deben migrarse a este servidor, no se deben anunciar como parte de este piloto. La caja de pruebas no está preparada para operación comercial.
+- Este piloto no trae aún sincronización sin internet, pagos parciales ni impresora fiscal. Esas funciones de la demo todavía deben migrarse a este servidor, no se deben anunciar como parte de este piloto. La caja de pruebas no está preparada para operación comercial.
 
 ## Alta de una instalación ficticia
 
 1. Un Worker y una **D1 exclusiva** por negocio. `LOCAL_DB` se asigna a esa D1 y `LOCAL_INSTALLATION` al identificador exacto del negocio. El Worker rechaza una D1 con otro identificador. No reutilizar la D1 de la demo o de otro cliente. Provisionar `LOCAL_LOGIN_LIMIT` y mantener el acceso de QA separado. Si aún no están configurados esos recursos, no hay acceso.
-2. Aplicar `schema.sql` (versión 2) a la D1 vacía. La versión anterior se probó solo en una nube desechable; no se migra ni se restaura sobre una base existente. Consultar la [guía D1](https://developers.cloudflare.com/d1/). `node comercial/provision.mjs identificador "Nombre ficticio" adminnex` escribe archivos temporales protegidos: `initial.sql` con solo el hash y `activation.txt` con el código inicial de un uso. Validar a qué base se aplicará el SQL antes de ejecutarlo. Entregar el código solo al administrador verificado y guardar su contraseña en el gestor del negocio, no en el chat, el repositorio o el historial de despliegue. Cualquier recuperación del administrador requiere intervención del operador autorizado; no hay contraseña universal.
+2. Aplicar `schema.sql` (versión 3) a la D1 vacía. La versión anterior se probó solo en una nube desechable; no se migra ni se restaura sobre una base existente. Consultar la [guía D1](https://developers.cloudflare.com/d1/). `node comercial/provision.mjs identificador "Nombre ficticio" adminnex` escribe archivos temporales protegidos: `initial.sql` con solo el hash y `activation.txt` con el código inicial de un uso. Validar a qué base se aplicará el SQL antes de ejecutarlo. Entregar el código solo al administrador verificado y guardar su contraseña en el gestor del negocio, no en el chat, el repositorio o el historial de despliegue. Cualquier recuperación del administrador requiere intervención del operador autorizado; no hay contraseña universal.
 3. `node comercial/build.mjs` genera `comercial/worker.generated.mjs`. Probar cuentas independientes y los roles antes de entregar una URL.
 
 ## Antes de vender
@@ -36,3 +36,7 @@ La [rama de respaldos cifrados](../RESPALDOS.md) está probada con el formato de
 - Con Worker y D1 temporales reales: pago mixto L120, egreso L50 registrado una sola vez y cierre L1,500 por tres billetes de L500. Una revisión vieja no pudo cerrar caja.
 - Trabajo de impresión con Work: formatos 58 y 80 mm, longitud de papel calculada según el contenido y controles del lado servidor. Chromium generó PDF desde las rutas de recibo y cierre, y mostró solo comprobantes del cajero correspondiente, salvo Administración.
 - Falta imprimir físicamente con el modelo de impresora del cliente. La copia cifrada independiente de la base comercial no se ha validado en R2 de Cloudflare; no confundir con el respaldo del formato de la demo o con Time Travel de D1.
+
+## Pedidos de varios productos
+
+La comanda se guarda completa, con nombres y precios vigentes al enviarla. Si cambia el total del menú o un producto ya no está disponible, se pide revisar el carrito antes de enviarlo. Cocina recibe el detalle sin precios y el recibo identifica cada renglón. Reenviar la misma solicitud no crea una comanda adicional.

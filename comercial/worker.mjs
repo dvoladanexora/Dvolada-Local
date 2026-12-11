@@ -57,6 +57,19 @@ const changes=x=>x.meta.changes;
 const invalidCode=(supplied,stored)=>{let d=supplied.length^stored.length;for(let i=0;i<supplied.length;i++)d|=supplied.charCodeAt(i)^(stored.charCodeAt(i)||0);return d!==0;};
 const stamp=()=>Math.floor(Date.now()/1000);
 const requested=(d)=>typeof d?.op==='string'&&id.test(d.op);
+function cartLines(value){
+ if(!Array.isArray(value)||!value.length||value.length>20)return null;
+ const seen=new Set(),lines=[];
+ for(const x of value){
+  if(!x||typeof x.product!=='string'||!tag.test(x.product)||!Number.isInteger(x.qty)||x.qty<1||x.qty>99||seen.has(x.product))return null;
+  lines.push({product:x.product,qty:x.qty});seen.add(x.product);
+ }
+ return lines;
+}
+const pricedCart=`WITH basket AS (
+ SELECT CAST(k.key AS INTEGER) AS position,p.id,p.label,p.price,CAST(json_extract(k.value,'$.qty') AS INTEGER) AS qty
+ FROM json_each(?) k JOIN products p ON p.id=json_extract(k.value,'$.product') AND p.active=1
+ ) `;
 function page(html){
  const nonce=random(18);
  return new Response(html.replaceAll('%%NONCE%%',nonce),{headers:{...common,'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':`default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; img-src 'self' data:`}});
@@ -69,7 +82,7 @@ export function buildCommercial(html,renderThermal=null){
  if(r.method==='POST'&&r.headers.get('Origin')!==u.origin)return blocked();
  const sql=(s,...args)=>db.prepare(s).bind(...args);
  try{
-  const configured=await sql('SELECT label FROM installation WHERE singleton=1 AND slug=? AND schema_version=2',e.LOCAL_INSTALLATION).first();
+  const configured=await sql('SELECT label FROM installation WHERE singleton=1 AND slug=? AND schema_version=3',e.LOCAL_INSTALLATION).first();
   if(!configured)return bad(503,'El almacenamiento no corresponde a este negocio.');
   if(p==='/'&&r.method==='GET')return page(html);
   if(!p.startsWith('/api/')&&!p.startsWith('/impresion/'))return bad(404,'Ruta no disponible.');
@@ -114,9 +127,11 @@ export function buildCommercial(html,renderThermal=null){
    if(!renderThermal)return bad(503,'Impresión no habilitada.');
    if(kind==='recibo'){
     const receipt=await sql(`SELECT r.id,r.order_id,r.shift_id,r.created,r.amount,r.method,r.cash_amount,r.card_amount,r.transfer_amount,
-      e.label AS cashier,o.label,o.unit,o.qty,o.destination FROM receipts r JOIN employees e ON e.id=r.cashier JOIN orders o ON o.id=r.order_id WHERE r.id=? AND (?='admin' OR r.cashier=?)`,docId,actor.role,actor.id).first();
+      e.label AS cashier,o.destination FROM receipts r JOIN employees e ON e.id=r.cashier JOIN orders o ON o.id=r.order_id WHERE r.id=? AND (?='admin' OR r.cashier=?)`,docId,actor.role,actor.id).first();
     if(!receipt)return bad(404,'Comprobante no disponible.');
-    return page(renderThermal(kind,{restaurant:configured.label,receipt},Number(paper)));
+    const lines=(await sql('SELECT label,unit,qty FROM order_items WHERE order_id=? ORDER BY position',receipt.order_id).all()).results;
+    if(!lines.length||lines.reduce((a,x)=>a+x.unit*x.qty,0)!==receipt.amount)return bad(503,'No se pudo verificar el detalle del recibo.');
+    return page(renderThermal(kind,{restaurant:configured.label,receipt:{...receipt,lines}},Number(paper)));
    }
    const shift=await sql(`SELECT s.id,s.opened,s.opening,s.closed,s.counted,s.expected,s.closed_cash,s.closed_card,s.closed_transfer,s.closed_expenses,s.count_detail,
      e.label AS cashier FROM shifts s JOIN employees e ON e.id=s.closed_by WHERE s.id=? AND s.closed IS NOT NULL AND (?='admin' OR s.closed_by=?)`,docId,actor.role,actor.id).first();
@@ -199,18 +214,39 @@ export function buildCommercial(html,renderThermal=null){
   }
   if(p==='/api/orders'){
    if(r.method==='GET'){
-    // Deliberately omit all prices from the kitchen response.
-    const cols=actor.role==='cocina'?'id,label,qty,destination,status,created':'id,label,qty,destination,status,created,unit';
-    const out=await sql('SELECT '+cols+' FROM orders WHERE shift=(SELECT id FROM shifts WHERE closed IS NULL) AND status IN (?,?,?) ORDER BY created DESC,id LIMIT 150','pendiente','preparando','listo').all();
-    return data(out.results);
+    // Return one bounded list and one batched line join; no price fields in kitchen responses.
+    const kitchen=actor.role==='cocina';
+    const headerFields=kitchen?'id,destination,status,created':'id,destination,status,created,total';
+    const lineFields=kitchen?'i.order_id,i.label,i.qty':'i.order_id,i.label,i.qty,i.unit';
+    const live=`SELECT ${headerFields} FROM orders WHERE shift=(SELECT id FROM shifts WHERE closed IS NULL)
+     AND status IN ('pendiente','preparando','listo') ORDER BY created DESC,id LIMIT 150`;
+    const [headers,lines]=await db.batch([sql(live),
+      sql('SELECT '+lineFields+' FROM order_items i JOIN ('+live+') o ON i.order_id=o.id ORDER BY i.order_id,i.position')]);
+    const groups=new Map();
+    for(const {order_id,...item} of lines.results){if(!groups.has(order_id))groups.set(order_id,[]);groups.get(order_id).push(item);}
+    return data(headers.results.map(o=>({...o,lines:groups.get(o.id)||[]})));
    }
    if(!allow(actor,'admin','caja'))return blocked();
-   const d=await body(r),dest=parse(d?.destination,60);
-   if(!requested(d)||typeof d.product!=='string'||!tag.test(d.product)||!Number.isInteger(d.qty)||d.qty<1||d.qty>99||!safe(dest,60))return invalid();
-   const result=await sql(`INSERT OR IGNORE INTO orders(id,shift,created,created_by,product,label,unit,qty,destination,status,changed_by,changed)
-    SELECT ?,s.id,?,?,p.id,p.label,p.price,?,?,'pendiente',?,? FROM products p CROSS JOIN shifts s
-    WHERE p.id=? AND p.active=1 AND s.closed IS NULL AND (SELECT COUNT(*) FROM orders WHERE shift=s.id AND status IN ('pendiente','preparando','listo'))<150`,d.op,now,actor.id,d.qty,dest,actor.id,now,d.product).run();
-   return changes(result)?data({id:d.op},201):collide();
+   const d=await body(r),dest=parse(d?.destination,60),lines=cartLines(d?.lines);
+   if(!requested(d)||!lines||!safe(dest,60)||!cents(d.expected)||d.expected<=0)return invalid();
+   const payload=JSON.stringify(lines),request=await hash(JSON.stringify([dest,d.expected,lines])),nonce=crypto.randomUUID();
+   const [entry,details]=await db.batch([
+    sql(pricedCart+`INSERT OR IGNORE INTO orders(id,shift,created,created_by,total,request_hash,write_nonce,destination,status,changed_by,changed)
+     SELECT ?,s.id,?,?,?, ?,?,?,'pendiente',?,? FROM shifts s
+     WHERE s.closed IS NULL AND (SELECT COUNT(*) FROM basket)=?
+      AND (SELECT SUM(price*qty) FROM basket)=?
+      AND (SELECT COUNT(*) FROM orders WHERE shift=s.id AND status IN ('pendiente','preparando','listo'))<150`,
+     payload,d.op,now,actor.id,d.expected,request,nonce,dest,actor.id,now,lines.length,d.expected),
+    sql(pricedCart+`INSERT INTO order_items(order_id,position,product_id,label,unit,qty)
+     SELECT o.id,b.position,b.id,b.label,b.price,b.qty FROM basket b JOIN orders o ON o.id=? AND o.write_nonce=?`,payload,d.op,nonce)
+   ]);
+   if(changes(entry)){
+    if(changes(details)!==lines.length)throw Error('order detail invariant');
+    return data({id:d.op},201);
+   }
+   const replay=await sql('SELECT id FROM orders WHERE id=? AND created_by=? AND request_hash=?',d.op,actor.id,request).first();
+   if(replay)return data({id:d.op,replayed:true});
+   return bad(409,'Cambió el menú, el precio o el turno. Actualizá y revisá el pedido antes de enviarlo.');
   }
   const action=p.match(/^\/api\/orders\/([0-9a-f-]{36})\/(prepare|ready|pay|cancel)$/);
   if(action&&r.method==='POST'){
@@ -219,8 +255,8 @@ export function buildCommercial(html,renderThermal=null){
     if(!allow(actor,'admin','caja'))return blocked();
     const d=await body(r),parts=payment(d);if(!requested(d)||!parts)return invalid();
     const result=await sql(`INSERT OR IGNORE INTO receipts(id,order_id,shift_id,cashier,created,amount,method,cash_amount,card_amount,transfer_amount)
-     SELECT ?,o.id,o.shift,?,?,o.unit*o.qty,?,?,?,? FROM orders o JOIN shifts s ON s.id=o.shift
-     WHERE o.id=? AND o.status='listo' AND o.unit*o.qty=? AND s.closed IS NULL`,d.op,actor.id,now,d.method,...parts,order,d.amount).run();
+     SELECT ?,o.id,o.shift,?,?,o.total,?,?,?,? FROM orders o JOIN shifts s ON s.id=o.shift
+     WHERE o.id=? AND o.status='listo' AND o.total=? AND s.closed IS NULL`,d.op,actor.id,now,d.method,...parts,order,d.amount).run();
     return changes(result)?data({receipt:d.op},201):collide();
    }
    if(step==='cancel'){
