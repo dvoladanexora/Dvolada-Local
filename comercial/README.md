@@ -1,6 +1,6 @@
 # Piloto de operación compartida · Dvolada Local
 
-Este candidato es **distinto de la demo**. No la reemplaza, no importa datos de `localStorage` y no se desplegó. Solo usar registros ficticios hasta aprobar los pasos de salida.
+Este candidato es **distinto de la demo**. No la reemplaza, no importa datos de `localStorage` y no se desplegó a producción. El entorno de prueba en la nube fue retirado. Solo usar registros ficticios hasta aprobar los pasos de salida.
 
 ## Qué está disponible
 
@@ -23,3 +23,10 @@ La [rama de respaldos cifrados](../RESPALDOS.md) está probada con el formato de
 ## Pruebas locales
 
 `node comercial/build.mjs`, luego `node comercial/test.cjs` con Miniflare, Playwright y Chromium (`MINIFLARE_PATH`, `SIAC_QA_PLAYWRIGHT_PATH`, `CHROMIUM_PATH`). El test usa dos D1 sintéticas, ejecuta el flujo de caja y cocina, y valida el acceso y la activación en Chromium móvil.
+
+
+## Validación temporal en Cloudflare · 2026-12-11
+
+- En un Worker y una D1 nuevos de QA, entraron administración, caja y cocina con cuentas distintas. Se envió un pedido, Cocina marcó listo sin ver precios y Caja registró un solo recibo de L120 y cerró con L220.
+- En la D1 desechable se guardó un punto de recuperación, se simuló la pérdida del recibo y [Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) recuperó el recibo y el cierre. No es una prueba de recuperación en otra cuenta ni de una copia independiente en R2. Se eliminaron el Worker y la D1 de QA al finalizar. La demo publicada no se modificó.
+- Cloudflare rechazó la prueba en R2 porque la función aún no está activada en la cuenta. Los respaldos cifrados del formato de la demo solo se validaron en local; no activar facturación automáticamente.
