@@ -8,8 +8,8 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
  const ownerSecret='a3'.repeat(24),ownerHash=createHash('sha256').update(ownerSecret).digest('hex'),idA=randomUUID(),idB=randomUUID(),fixture=[['restaurante-a','Restaurante ficticio A',A,idA],['restaurante-b','Restaurante ficticio B',B,idB]];
  for(const [slug,label,db,owner] of fixture){
   if(db===A){
-   await db.batch(schema.slice(0,-23).map(statement=>db.prepare(statement)));
-   for(const file of ['001-restaurant-tables.sql','002-table-reservations-and-layout.sql','003-inventory-recipes.sql','004-inventory-waste.sql']){
+   await db.batch(schema.slice(0,schema.findIndex(s=>s.startsWith('CREATE TABLE IF NOT EXISTS restaurant_tables'))).map(statement=>db.prepare(statement)));
+   for(const file of ['001-restaurant-tables.sql','002-table-reservations-and-layout.sql','003-inventory-recipes.sql','004-inventory-waste.sql','005-partial-payments.sql','006-accounting-report-dates.sql']){
     const migration=fs.readFileSync(path.join(__dirname,'migrations',file),'utf8').trim().split(/;\n(?=CREATE|PRAGMA|$)/).filter(Boolean);
     for(let run=0;run<2;run++)await db.batch(migration.map(statement=>db.prepare(statement)));
    }
@@ -21,7 +21,7 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
    db.prepare('INSERT INTO products(id,label,price) VALUES(?,?,?)').bind('jugo','Jugo ficticio',3000)
   ]);
  }
- const rate={limit:async()=>({success:true})},eA={LOCAL_DB:A,LOCAL_INSTALLATION:'restaurante-a',LOCAL_LOGIN_LIMIT:rate},eB={...eA,LOCAL_INSTALLATION:'restaurante-b',LOCAL_DB:B};
+ const rate={limit:async()=>({success:true})},eA={LOCAL_DB:A,LOCAL_INSTALLATION:'restaurante-a',LOCAL_LOGIN_LIMIT:rate,LOCAL_PARTIAL_PAYMENTS:'1'},eB={...eA,LOCAL_INSTALLATION:'restaurante-b',LOCAL_DB:B};
  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'dl-comercial-'));const key=path.join(tmp,'key.pem'),cert=path.join(tmp,'cert.pem');
  execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-keyout',key,'-out',cert,'-subj','/CN=localhost','-days','1'],{stdio:'ignore'});
  let origin;
@@ -155,6 +155,53 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
   assert.equal((await stockBase('orders/'+nextB+'/ready',{})).status,200);
   assert.equal((await stockBase('orders/'+nextB+'/pay',{op:randomUUID(),amount:6000,method:'efectivo'})).status,201);
 
+  const splitOrder=randomUUID();
+  assert.equal((await stockBase('orders',{op:splitOrder,lines:[{product:'jugo',qty:1}],expected:3000,destination:'Pedido parcial de prueba'})).status,201);
+  const splitRoute='orders/'+splitOrder+'/pay';
+  const splitAttempt={balance:3000,amount:1000,method:'efectivo'};
+  assert.equal((await stockBase(splitRoute,{...splitAttempt,op:randomUUID()})).status,409);
+  assert.equal((await stockBase('orders/'+splitOrder+'/prepare',{})).status,200);
+  assert.equal((await stockBase('orders/'+splitOrder+'/ready',{})).status,200);
+  const splitIds=[randomUUID(),randomUUID()],splitResults=await Promise.all(splitIds.map(op=>stockBase(splitRoute,{...splitAttempt,op})));
+  assert.deepEqual(splitResults.map(r=>r.status).sort(),[201,409]);
+  const splitReceipt=splitIds[splitResults.findIndex(r=>r.status===201)];
+  const retry=await stockBase(splitRoute,{...splitAttempt,op:splitReceipt});
+  assert.equal(retry.status,200);assert.deepEqual(await retry.json(),{receipt:splitReceipt,remaining:2000,replayed:true});
+  const stuck=(await (await stockBase('orders')).json()).find(o=>o.id===splitOrder);
+  assert.equal(stuck.status,'listo');assert.equal(stuck.remaining,2000);
+  const partialShift=await (await stockBase('shift')).json();assert.equal(partialShift.cash,7000);assert.equal(partialShift.revision,2);
+  assert.equal((await stockBase('shift/close',{shift:partialShift.id,expected:7000,counted:7000,revision:2})).status,409);
+  assert.equal((await stockBase(splitRoute,{op:randomUUID(),balance:2000,amount:2001,method:'efectivo'})).status,422);
+  assert.equal((await stockBase(splitRoute,{op:randomUUID(),amount:3000,method:'efectivo'})).status,409);
+  assert.equal((await stockBase(splitRoute,{op:splitReceipt,balance:2000,amount:2000,method:'efectivo'})).status,409);
+  const paused=(route,body)=>send({...eB,LOCAL_PARTIAL_PAYMENTS:undefined},route,body,adminB);
+  assert.equal((await (await paused('me')).json()).partialPayments,false);
+  assert.equal((await paused(splitRoute,{...splitAttempt,op:splitReceipt})).status,200);
+  assert.equal((await paused(splitRoute,{...splitAttempt,balance:2000,op:randomUUID()})).status,503);
+  assert.equal((await paused(splitRoute,{amount:3000,method:'efectivo',op:randomUUID()})).status,409);
+  assert.equal((await (await paused('orders')).json()).find(o=>o.id===splitOrder).remaining,2000);
+  assert.equal((await (await paused('shift')).json()).cash,7000);
+  assert.equal((await (await paused('report')).json()).receipts.find(r=>r.id===splitReceipt).balance_after,2000);
+  const finalSplit={op:randomUUID(),balance:2000,amount:2000,method:'mixto',parts:{cash:0,card:1001,transfer:999}};
+  assert.equal((await stockBase(splitRoute,finalSplit)).status,201);
+  assert.equal((await stockBase(splitRoute,finalSplit)).status,200);
+  assert.equal((await (await stockBase('orders')).json()).length,0);
+  const splitClosed=(await (await stockBase('shift')).json());
+  assert.equal(splitClosed.cash,7000);assert.equal(splitClosed.card,1001);assert.equal(splitClosed.transfer,999);assert.equal(splitClosed.revision,3);
+  assert.equal((await stockBase('shift/close',{shift:partialShift.id,expected:7000,counted:7000,revision:2})).status,409);
+  assert.equal((await stockBase('shift/close',{shift:partialShift.id,expected:7000,counted:7000,revision:3})).status,200);
+  const splitReport=await (await stockBase('report')).json();
+  assert.equal(splitReport.receipts.length,3);assert.equal(splitReport.receipts.reduce((sum,row)=>sum+row.amount,0),9000);
+  assert.equal((await B.prepare('SELECT COUNT(*) AS n FROM receipts').first()).n,1);
+  const remotePrint=async(id,environment,auth)=>worker.fetch(new Request(url+'/impresion/recibo/'+id+'?papel=58',{headers:{cookie:auth}}),environment);
+  const thermal=await (await remotePrint(splitReceipt,eB,adminB)).text();
+  assert.match(thermal,/Abono recibido/);
+  assert.equal((await remotePrint(splitReceipt,{...eB,LOCAL_PARTIAL_PAYMENTS:undefined},adminB)).status,200);assert.match(thermal,/Saldo después del pago/);
+  assert.equal((await remotePrint(splitReceipt,eA,admin)).status,404);
+  const finalThermal=await (await remotePrint(finalSplit.op,eB,adminB)).text();
+  assert.match(finalThermal,/Pago final recibido/);assert.match(finalThermal,/Saldo después del pago/);
+  assert.doesNotMatch(finalThermal,/L 30.00.*Total recibido[^]*L 30.00/);
+
   const shift=randomUUID(),order=randomUUID();
   const opens=await Promise.all([shift,randomUUID()].map(op=>base('shift',{op,opening:10000},cash)));assert.deepEqual(opens.map(x=>x.status).sort(),[201,409]);
   const active=await (await base('shift',undefined,cash)).json();
@@ -262,6 +309,51 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
   const race=await Promise.all([randomUUID(),randomUUID()].map(op=>base('shift/expenses',{...expense,shift:alternate,op,amount:100000},cash)));
   assert.deepEqual(race.map(x=>x.status).sort(),[201,409]);
   assert.equal((await base('shift/close',{shift:alternate,expected:50000,counted:50000,revision:1},cash)).status,200);
+  // Accounting: two independent restaurants and authenticated actor roles; Honduras midnight.
+  const hnDate=t=>new Date((t-21600)*1000).toISOString().slice(0,10);
+  const today=hnDate(now),midnight=Date.parse(today+'T06:00:00Z')/1000,yesterday=hnDate(midnight-1),nextHnDay=hnDate(midnight+86400);
+  const finance=(f=today,t=today)=>'accounting?from='+f+'&to='+t;
+  assert.equal((await base(finance())).status,401);
+  assert.equal((await base(finance(),undefined,cash)).status,403);
+  assert.equal((await base(finance(),undefined,chef)).status,403);
+  assert.equal((await base('accounting/catalog',undefined,cash)).status,403);
+  assert.equal((await base(finance(),{},admin)).status,405);
+  for(const bad of [finance('2026-02-30',today),finance('2000-01-01',today),finance(today,yesterday),finance(today,nextHnDay),finance()+'&from='+today,finance()+'&unknown=1','accounting/catalog?after=BAD!','accounting/catalog?after=a&after=b'])
+   assert.equal((await base(bad,undefined,admin)).status,422,bad);
+  const reportA=await base(finance(),undefined,admin).then(r=>r.json());
+  assert.deepEqual(reportA.payments,{count:1,total:12000,cash:7000,card:3000,transfer:2000});
+  const reportB=await stockBase(finance()).then(r=>r.json());
+  assert.deepEqual((await paused(finance()).then(r=>r.json())).payments,reportB.payments);
+  const paidAt=(await B.prepare('SELECT created FROM order_payments WHERE id=?').bind(splitReceipt).first()).created;
+  await B.prepare('UPDATE order_payments SET created=? WHERE id=?').bind(midnight-1,splitReceipt).run();
+  assert.deepEqual((await stockBase(finance(yesterday,yesterday)).then(r=>r.json())).payments,{count:1,total:1000,cash:1000,card:0,transfer:0});
+  assert.deepEqual((await stockBase(finance()).then(r=>r.json())).payments,{count:2,total:8000,cash:6000,card:1001,transfer:999});
+  await B.prepare('UPDATE order_payments SET created=? WHERE id=?').bind(paidAt,splitReceipt).run();
+  assert.deepEqual(reportB.payments,{count:3,total:9000,cash:7000,card:1001,transfer:999});
+  assert.equal(reportB.usage.count,2);assert.equal(reportB.usage.cost,3000);
+  assert.deepEqual(reportB.waste,{count:1,cost:2000});assert.equal(reportA.waste.cost,0);
+  const prevShift=(await B.prepare('SELECT id FROM shifts LIMIT 1').first()).id;
+  const edgeExpense=(date,amt)=>B.prepare("INSERT INTO shift_expenses(id,shift_id,employee,created,amount,category,note) VALUES(?,?,?,?,?,'otro','Corte de fecha ficticio')").bind(randomUUID(),prevShift,idB,date,amt);
+  await B.batch([edgeExpense(midnight-1,100),edgeExpense(midnight,200),edgeExpense(midnight+86400,400)]);
+  assert.equal((await stockBase(finance(yesterday,yesterday)).then(r=>r.json())).expenses.other,100);
+  assert.equal((await stockBase(finance()).then(r=>r.json())).expenses.other,200);
+  assert.equal((await stockBase(finance(yesterday,today)).then(r=>r.json())).expenses.other,300);
+  const catalogBefore=await stockBase('accounting/catalog').then(r=>r.json());
+  assert.equal(catalogBefore.items.find(p=>p.id==='baleada').cost,null);
+  assert.equal(catalogBefore.items.find(p=>p.id==='jugo').components,0);
+  const costingLot=randomUUID();
+  assert.equal((await stockBase(lots,{op:costingLot,quantity:1000,cost:2000})).status,201);
+  assert.equal((await stockBase('accounting/catalog').then(r=>r.json())).items.find(p=>p.id==='baleada').cost,2000);
+  await B.batch(Array.from({length:23},(_,i)=>B.prepare('INSERT INTO products(id,label,price) VALUES(?,?,?)').bind('prueba-'+String(i).padStart(2,'0'),'Artículo ficticio '+i,2000)));
+  const cat1=await stockBase('accounting/catalog').then(r=>r.json());
+  const cat2=await stockBase('accounting/catalog?after='+cat1.next).then(r=>r.json());
+  assert.deepEqual([cat1.items.length,cat2.items.length,cat2.next],[20,5,null]);
+  assert.equal(new Set([...cat1.items,...cat2.items].map(x=>x.id)).size,25);
+  const explain=await A.prepare('EXPLAIN QUERY PLAN SELECT amount FROM all_order_receipts WHERE created>=? AND created<? LIMIT 10001').bind(midnight,midnight+86400).all();
+  assert.ok(explain.results.some(x=>x.detail.includes('receipts_recent')));
+  assert.ok(explain.results.some(x=>x.detail.includes('order_payments_recent')));
+  assert.equal((await send(eB,finance(),undefined,admin)).status,401);
+
   const emp=(await (await base('team',undefined,admin)).json()).find(x=>x.username===co.username);
   assert.equal((await base('team/'+emp.id+'/disable',{},admin)).status,200);
   assert.equal((await base('orders',undefined,chef)).status,401);
@@ -308,6 +400,26 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
   await recWindow.getByLabel('Cantidad por porción',{exact:true}).fill('0.25');
   await recWindow.getByRole('button',{name:'Guardar receta',exact:true}).click();
   await p.getByText('Receta guardada.',{exact:true}).waitFor();
+  await p.getByRole('button',{name:'Contabilidad',exact:true}).click();
+  await p.getByRole('heading',{name:'Cobros registrados',exact:true}).waitFor().catch(async e=>{console.error(await p.locator('body').innerText(),errs);throw e;});
+  await p.getByText('Costo estimado: L 8.33',{exact:true}).waitFor();
+  await p.getByText('Margen estimado sobre ingredientes: L 16.67',{exact:true}).waitFor();
+  await p.getByText('Costo no disponible · Sin receta',{exact:true}).first().waitFor();
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),390);
+  await p.setViewportSize({width:1366,height:850});
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),1366);
+  const download=p.waitForEvent('download');
+  await p.getByRole('button',{name:'Descargar resumen CSV',exact:true}).click();
+  const saved=await download, csv=fs.readFileSync(await saved.path(),'utf8');
+  assert.match(csv,/"Cobros registrados","Total cobrado","120.00"/);
+  assert.match(csv,/"Cobros registrados","Efectivo","70.00"/);
+  assert.match(csv,/"Mermas de inventario","Costo del producto perdido","4.16"/);
+  await p.getByLabel('Desde',{exact:true}).fill(yesterday);
+  await p.getByLabel('Hasta',{exact:true}).fill(yesterday);
+  await p.getByRole('button',{name:'Aplicar fechas',exact:true}).click();
+  await p.getByText('Movimientos del '+yesterday+' al '+yesterday+' · Hora de Honduras.').waitFor();
+  assert.equal(await p.locator('.accounting-grid section').first().locator('dd').first().textContent(),'L 0.00');
+  await p.setViewportSize({width:390,height:850});
   await p.getByRole('button',{name:'Mesas',exact:true}).click();
   await p.getByRole('button',{name:'Ver croquis',exact:true}).click();
   await p.getByLabel('Distancia izquierda (%)').fill('28');
@@ -485,8 +597,33 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
   await p.setViewportSize({width:1150,height:850});
   assert.equal(await p.locator('.k-board').evaluate(board=>getComputedStyle(board).gridTemplateColumns.split(' ').length),3);
   await activeTicket(ready,'Listo',true);
+  await p.setViewportSize({width:390,height:850});
+  await p.getByRole('button',{name:'Cerrar sesión',exact:true}).click();
+  await form.getByLabel('Usuario',{exact:true}).fill('adminnex');
+  await form.getByLabel('Contraseña').fill(ownerSecret);
+  await form.getByRole('button',{name:'Iniciar sesión',exact:true}).click();
+  await p.getByLabel('Tipo de cobro',{exact:true}).selectOption('split');
+  await p.getByLabel('Cantidad de personas',{exact:true}).fill('3');
+  const splitText=p.getByText(/Partes restantes: L 86.67 · L 86.67 · L 86.66/);
+  await splitText.waitFor();
+  await p.getByRole('button',{name:'Registrar cobro L 86.67',exact:true}).click();
+  await p.getByText('Cobrado: L 86.67 · Saldo pendiente: L 173.33',{exact:true}).waitFor();
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),390);
+  const [partialPrint]=await Promise.all([p.waitForEvent('popup'),p.locator('#notice').getByRole('link',{name:'Imprimir 58 mm',exact:true}).click()]);
+  await partialPrint.getByRole('heading',{name:'Abono recibido',exact:true}).waitFor();
+  const partialFile=path.join(tmp,'abono58.pdf');
+  await partialPrint.pdf({path:partialFile,preferCSSPageSize:true});
+  pdfSize(partialFile,58);
+  const partialText=execFileSync('pdftotext',['-layout',partialFile,'-'],{encoding:'utf8'});
+  assert.match(partialText,/Saldo después del pago.*L 173.33/);await partialPrint.close();
+  await p.getByRole('button',{name:'Registrar cobro L 86.67',exact:true}).click();
+  await p.getByText('Cobrado: L 173.34 · Saldo pendiente: L 86.66',{exact:true}).waitFor();
+  await p.getByRole('button',{name:'Registrar cobro L 86.66',exact:true}).click();
+  await p.getByText(/Cuenta pagada/).waitFor();
+  await p.getByText('No hay pedidos pendientes.',{exact:true}).waitFor();
+
   assert.deepEqual(errs,[]);
 
-  console.log('PASS 2 D1 and mobile Chromium: audited and idempotent concurrent waste, inventory, lot/recipe UI, bounded reservation race, atomic FEFO and impact of expiration, accounts, single-use and revocation, separate databases, cashier/kitchen/admin, server prices, multi-item order and receipt, immutable prices, mixed payment, race-free expenses, denominations, cash close, authorized 58/80 mm PDFs, kitchen history cursor and ticket, audit.');
+  console.log('PASS 2 D1 and mobile Chromium: idempotent concurrent partial and exact three-way checkout, audited and idempotent concurrent waste, inventory, lot/recipe UI, bounded reservation race, atomic FEFO and impact of expiration, accounts, single-use and revocation, separate databases, cashier/kitchen/admin, server prices, multi-item order and receipt, immutable prices, mixed payment, race-free expenses, denominations, cash close, authorized 58/80 mm PDFs, kitchen history cursor and ticket, audit.');
  }finally{if(b)await b.close();server.close();await dbs.dispose();fs.rmSync(tmp,{recursive:true,force:true});}
 })().catch(e=>{console.error(e);process.exitCode=1;});

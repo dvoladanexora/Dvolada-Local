@@ -30,7 +30,7 @@ function countBills(d){
 }
 const aggregate=`WITH cash_moves AS (
  SELECT COUNT(*) AS rc,COALESCE(SUM(cash_amount),0) AS cash,COALESCE(SUM(card_amount),0) AS card,COALESCE(SUM(transfer_amount),0) AS transfer
- FROM receipts WHERE shift_id=(SELECT id FROM shifts WHERE closed IS NULL)
+ FROM all_order_receipts WHERE shift_id=(SELECT id FROM shifts WHERE closed IS NULL)
  ), expense_moves AS (
  SELECT COUNT(*) AS ec,COALESCE(SUM(amount),0) AS expenses FROM shift_expenses WHERE shift_id=(SELECT id FROM shifts WHERE closed IS NULL)
  ), till AS (
@@ -83,9 +83,33 @@ function page(html){
  const nonce=random(18);
  return new Response(html.replaceAll('%%NONCE%%',nonce),{headers:{...common,'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':`default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; img-src 'self' data:`}});
 }
+// Honduras uses UTC-06:00. Periods include both selected calendar dates.
+const accountingDay=value=>{
+ if(!/^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/.test(value||''))return null;
+ const utc=Date.parse(value+'T00:00:00.000Z');
+ return Number.isFinite(utc)&&new Date(utc).toISOString().slice(0,10)===value?utc/1000+21600:null;
+};
+const accountingCap=10000;
+const accountingCatalog=`WITH menu AS MATERIALIZED (
+ SELECT id,label,price FROM products WHERE active=1 AND id>? ORDER BY id LIMIT 21
+ ), components AS MATERIALIZED (
+ SELECT r.product_id,r.quantity,
+   (SELECT l.id FROM inventory_lots l
+    WHERE l.ingredient_id=r.ingredient_id AND l.remaining>0 AND l.expires>=?
+    ORDER BY l.expires,l.received,l.id LIMIT 1) AS lot
+ FROM menu m JOIN recipes r ON r.product_id=m.id
+ ), estimates AS (
+ SELECT c.product_id,COUNT(*) AS components,
+  SUM(CASE WHEN l.cost>0 AND l.remaining>=c.quantity THEN 1 ELSE 0 END) AS known,
+  ROUND(SUM(CASE WHEN l.cost>0 AND l.remaining>=c.quantity THEN (1.0*l.cost*c.quantity)/l.quantity ELSE 0 END)) AS cost
+ FROM components c LEFT JOIN inventory_lots l ON l.id=c.lot GROUP BY c.product_id
+ )
+ SELECT m.id,m.label,m.price,COALESCE(e.components,0) AS components,
+  COALESCE(e.known,0) AS known,CASE WHEN e.components=e.known THEN CAST(e.cost AS INTEGER) END AS cost
+ FROM menu m LEFT JOIN estimates e ON e.product_id=m.id ORDER BY m.id`;
 export function buildCommercial(html,renderThermal=null){
  return {async fetch(r,e){
- const now=stamp(),u=new URL(r.url),p=u.pathname,db=e.LOCAL_DB;
+ const now=stamp(),u=new URL(r.url),p=u.pathname,db=e.LOCAL_DB,partialEnabled=e.LOCAL_PARTIAL_PAYMENTS==='1';
  if(!db||!e.LOCAL_LOGIN_LIMIT||!clinic.test(e.LOCAL_INSTALLATION||''))return bad(503,'Instalación no configurada.');
  if(r.method!=='GET'&&r.method!=='POST')return bad(405,'Método no disponible.');
  if(r.method==='POST'&&r.headers.get('Origin')!==u.origin)return blocked();
@@ -136,11 +160,11 @@ export function buildCommercial(html,renderThermal=null){
    if(!renderThermal)return bad(503,'Impresión no habilitada.');
    if(kind==='recibo'){
     const receipt=await sql(`SELECT r.id,r.order_id,r.shift_id,r.created,r.amount,r.method,r.cash_amount,r.card_amount,r.transfer_amount,
-      e.label AS cashier,o.destination FROM receipts r JOIN employees e ON e.id=r.cashier JOIN orders o ON o.id=r.order_id WHERE r.id=? AND (?='admin' OR r.cashier=?)`,docId,actor.role,actor.id).first();
+      e.label AS cashier,o.destination,o.total AS order_total,r.balance_before,r.balance_after FROM all_order_receipts r JOIN employees e ON e.id=r.cashier JOIN orders o ON o.id=r.order_id WHERE r.id=? AND (?='admin' OR r.cashier=?)`,docId,actor.role,actor.id).first();
     if(!receipt)return bad(404,'Comprobante no disponible.');
     const lines=(await sql('SELECT label,unit,qty FROM order_items WHERE order_id=? ORDER BY position',receipt.order_id).all()).results;
-    if(!lines.length||lines.reduce((a,x)=>a+x.unit*x.qty,0)!==receipt.amount)return bad(503,'No se pudo verificar el detalle del recibo.');
-    return page(renderThermal(kind,{restaurant:configured.label,receipt:{...receipt,lines}},Number(paper)));
+    if(!lines.length||lines.reduce((a,x)=>a+x.unit*x.qty,0)!==receipt.order_total||receipt.balance_before>receipt.order_total||receipt.balance_before-receipt.amount!==receipt.balance_after)return bad(503,'No se pudo verificar el detalle del recibo.');
+    return page(renderThermal(kind,{restaurant:configured.label,receipt:{...receipt,lines,installment:receipt.balance_before!==receipt.order_total||receipt.balance_after>0}},Number(paper)));
    }
    const shift=await sql(`SELECT s.id,s.opened,s.opening,s.closed,s.counted,s.expected,s.closed_cash,s.closed_card,s.closed_transfer,s.closed_expenses,s.count_detail,
      e.label AS cashier FROM shifts s JOIN employees e ON e.id=s.closed_by WHERE s.id=? AND s.closed IS NOT NULL AND (?='admin' OR s.closed_by=?)`,docId,actor.role,actor.id).first();
@@ -148,7 +172,49 @@ export function buildCommercial(html,renderThermal=null){
    const expenses=(await sql(`SELECT x.amount,x.category,x.note FROM shift_expenses x WHERE x.shift_id=? ORDER BY x.created,x.id LIMIT 100`,docId).all()).results;
    return page(renderThermal(kind,{restaurant:configured.label,shift,expenses},Number(paper)));
   }
-  if(p==='/api/me'&&r.method==='GET')return data({label:actor.label,role:actor.role,restaurant:configured.label});
+  if(p==='/api/accounting'||p==='/api/accounting/catalog'){
+   if(!allow(actor,'admin'))return blocked();
+   if(r.method!=='GET')return bad(405,'Método no disponible.');
+   const q=u.searchParams;
+   if(p.endsWith('/catalog')){
+    const after=q.get('after')??'';
+    if([...q.keys()].some(k=>k!=='after')||q.getAll('after').length>1||(after&&!tag.test(after)))return invalid();
+    const rows=(await sql(accountingCatalog,after,now).all()).results;
+    const items=rows.slice(0,20);
+    return data({items,next:rows.length>20?items.at(-1).id:null});
+   }
+   const from=q.get('from'),to=q.get('to'),start=accountingDay(from),last=accountingDay(to);
+   if([...q.keys()].some(k=>k!=='from'&&k!=='to')||q.getAll('from').length!==1||q.getAll('to').length!==1||
+    start===null||last===null||start>last||last-start>=31*86400||last>Math.floor((now-21600)/86400)*86400+21600)
+    return bad(422,'Elegí fechas válidas de hasta 31 días, sin incluir días futuros.');
+   const bounds=[start,last+86400,accountingCap+1];
+   // Aggregate the receipt/settlement ledger directly; never join lines (would duplicate payments).
+   const [payments,expenses,usage,waste]=(await db.batch([
+    sql(`WITH scoped AS MATERIALIZED (
+     SELECT amount,cash_amount,card_amount,transfer_amount FROM all_order_receipts WHERE created>=? AND created<? LIMIT ?
+    ) SELECT COUNT(*) AS count,COALESCE(SUM(amount),0) AS total,COALESCE(SUM(cash_amount),0) AS cash,
+       COALESCE(SUM(card_amount),0) AS card,COALESCE(SUM(transfer_amount),0) AS transfer FROM scoped`,...bounds),
+    sql(`WITH scoped AS MATERIALIZED (
+     SELECT amount,category FROM shift_expenses WHERE created>=? AND created<? LIMIT ?
+    ) SELECT COUNT(*) AS count,COALESCE(SUM(amount),0) AS total,
+       COALESCE(SUM(CASE WHEN category='compra' THEN amount ELSE 0 END),0) AS purchase,
+       COALESCE(SUM(CASE WHEN category='pago' THEN amount ELSE 0 END),0) AS payment,
+       COALESCE(SUM(CASE WHEN category='otro' THEN amount ELSE 0 END),0) AS other FROM scoped`,...bounds),
+    sql(`WITH scoped AS MATERIALIZED (
+     SELECT cost FROM inventory_consumption WHERE used>=? AND used<? LIMIT ?
+    ) SELECT COUNT(*) AS count,CAST(ROUND(COALESCE(SUM(cost),0)) AS INTEGER) AS cost FROM scoped`,...bounds),
+    sql(`WITH scoped AS MATERIALIZED (
+     SELECT cost FROM inventory_waste WHERE created>=? AND created<? LIMIT ?
+    ) SELECT COUNT(*) AS count,CAST(ROUND(COALESCE(SUM(cost),0)) AS INTEGER) AS cost FROM scoped`,...bounds)
+   ])).map(v=>v.results[0]);
+   const sections=[payments,expenses,usage,waste];
+   if(sections.some(x=>x.count>accountingCap))return bad(422,'Hay demasiados movimientos en este período. Elegí un rango más corto.');
+   if(sections.some(x=>Object.values(x).some(v=>!Number.isSafeInteger(v)||v<0))||
+    payments.total!==payments.cash+payments.card+payments.transfer||expenses.total!==expenses.purchase+expenses.payment+expenses.other)
+    return bad(503,'No se pudieron verificar los importes de este período.');
+   return data({from,to,zone:'America/Tegucigalpa',payments,expenses,usage,waste});
+  }
+  if(p==='/api/me'&&r.method==='GET')return data({label:actor.label,role:actor.role,restaurant:configured.label,partialPayments:allow(actor,'admin','caja')&&partialEnabled});
   if(p==='/api/team'){
    if(!allow(actor,'admin'))return blocked();
    if(r.method==='GET')return data((await sql('SELECT id,username,label,role,active,pending,expires FROM employees ORDER BY username LIMIT 250').all()).results);
@@ -352,7 +418,7 @@ export function buildCommercial(html,renderThermal=null){
    const d=await body(r),qty=d?.quantity,reason=d?.reason,note=parse(d?.note,160);
    if(!requested(d)||!Number.isInteger(qty)||qty<1||qty>1e8||!['vencido','danado','derrame','otro'].includes(reason)||!safe(note,160)||note.length<5)return invalid();
    const result=await sql(`INSERT OR IGNORE INTO inventory_waste(id,lot_id,quantity,cost,reason,note,created,created_by)
-    SELECT ?,l.id,?,(l.cost*(l.quantity-l.remaining+?))/l.quantity-(l.cost*(l.quantity-l.remaining))/l.quantity,?,?,?,?
+    SELECT ?,l.id,?,(l.cost*(l.quantity-l.remaining+CAST(? AS INTEGER)))/l.quantity-(l.cost*(l.quantity-l.remaining))/l.quantity,?,?,?,?
     FROM inventory_lots l WHERE l.id=? AND l.remaining>=?
     AND (?<>'vencido' OR l.expires<?)
     AND (l.expires<? OR ?<=COALESCE((
@@ -468,7 +534,8 @@ export function buildCommercial(html,renderThermal=null){
    if(r.method==='GET'){
     // Return one bounded list and one batched line join; no price fields in kitchen responses.
     const kitchen=actor.role==='cocina';
-    const headerFields=kitchen?'id,destination,status,created,changed':'id,destination,status,created,total';
+    const headerFields=kitchen?'id,destination,status,created,changed':
+     'id,destination,status,created,total,total-COALESCE((SELECT SUM(p.amount) FROM order_payments p WHERE p.order_id=orders.id),0) AS remaining';
     const lineFields=kitchen?'i.order_id,i.label,i.qty':'i.order_id,i.label,i.qty,i.unit';
     const live=`SELECT ${headerFields} FROM orders WHERE shift=(SELECT id FROM shifts WHERE closed IS NULL)
      AND status IN ('pendiente','preparando','listo') ORDER BY created DESC,id LIMIT 150`;
@@ -508,10 +575,32 @@ export function buildCommercial(html,renderThermal=null){
    if(step==='pay'){
     if(!allow(actor,'admin','caja'))return blocked();
     const d=await body(r),parts=payment(d);if(!requested(d)||!parts)return invalid();
-    const result=await sql(`INSERT OR IGNORE INTO receipts(id,order_id,shift_id,cashier,created,amount,method,cash_amount,card_amount,transfer_amount)
-     SELECT ?,o.id,o.shift,?,?,o.total,?,?,?,? FROM orders o JOIN shifts s ON s.id=o.shift
-     WHERE o.id=? AND o.status='listo' AND o.total=? AND s.closed IS NULL`,d.op,actor.id,now,d.method,...parts,order,d.amount).run();
-    return changes(result)?data({receipt:d.op},201):collide();
+    const quoted=d.balance!==undefined;
+    if(quoted&&(!cents(d.balance)||d.balance<d.amount))return invalid();
+    let result;
+    if(quoted&&partialEnabled){
+     const limitParts=d.balance===d.amount?100:99;
+     result=await sql(`INSERT OR IGNORE INTO order_payments(id,order_id,shift_id,cashier,created,amount,method,cash_amount,card_amount,transfer_amount,balance_before,balance_after)
+      SELECT ?,o.id,o.shift,?,?,?,?,?,?,?,?,? FROM orders o JOIN shifts s ON s.id=o.shift
+      WHERE o.id=? AND o.status='listo' AND s.closed IS NULL AND NOT EXISTS(SELECT 1 FROM receipts WHERE id=? OR order_id=o.id)
+      AND ?=o.total-COALESCE((SELECT SUM(p.amount) FROM order_payments p WHERE p.order_id=o.id),0)
+      AND (SELECT COUNT(*) FROM order_payments p WHERE p.order_id=o.id)<?`,
+      d.op,actor.id,now,d.amount,d.method,...parts,d.balance,d.balance-d.amount,order,d.op,d.balance,limitParts).run();
+    }else if(!quoted){
+     // Compatibility: existing full-payment clients may not finalize a partial ledger.
+     result=await sql(`INSERT OR IGNORE INTO receipts(id,order_id,shift_id,cashier,created,amount,method,cash_amount,card_amount,transfer_amount)
+      SELECT ?,o.id,o.shift,?,?,o.total,?,?,?,? FROM orders o JOIN shifts s ON s.id=o.shift
+      WHERE o.id=? AND o.status='listo' AND o.total=? AND s.closed IS NULL AND NOT EXISTS(SELECT 1 FROM order_payments WHERE id=? OR order_id=o.id)`,
+      d.op,actor.id,now,d.method,...parts,order,d.amount,d.op).run();
+    }
+    if(result&&changes(result))return data({receipt:d.op,remaining:quoted?d.balance-d.amount:0},201);
+    const hit=await sql(`SELECT id,${quoted?'balance_after':'0 AS balance_after'} FROM ${quoted?'order_payments':'receipts'}
+     WHERE id=? AND order_id=? AND cashier=? AND amount=? AND method=? AND cash_amount=? AND card_amount=? AND transfer_amount=?
+     ${quoted?'AND balance_before=?':''}`,
+     d.op,order,actor.id,d.amount,d.method,...parts,...(quoted?[d.balance]:[])).first();
+    if(hit)return data({receipt:hit.id,remaining:hit.balance_after,replayed:true});
+    if(quoted&&!partialEnabled)return bad(503,'Los pagos por partes están pausados. Revisá el saldo y los comprobantes; no vuelvas a cobrar este pago.');
+    return bad(409,'Cambió el saldo o el turno. Actualizá el pedido y revisá los comprobantes antes de volver a registrar el pago.');
    }
    if(step==='cancel'){
     if(!allow(actor,'admin','caja'))return blocked();
@@ -526,7 +615,10 @@ export function buildCommercial(html,renderThermal=null){
   if((p==='/api/report'||p==='/api/shift/history')&&r.method==='GET'){
    if(p==='/api/report'?!allow(actor,'admin'):!allow(actor,'admin','caja'))return blocked();
    const shifts=(await sql("SELECT id,opened,opening,closed,counted,expected,closed_cash,closed_card,closed_transfer,closed_expenses,count_detail FROM shifts WHERE (?='admin' OR closed_by=?) ORDER BY opened DESC LIMIT 30",actor.role,actor.id).all()).results;
-   const receipts=(await sql("SELECT id,order_id,amount,method,created,cash_amount,card_amount,transfer_amount FROM receipts WHERE (?='admin' OR cashier=?) ORDER BY created DESC LIMIT 60",actor.role,actor.id).all()).results;
+   const admin=actor.role==='admin',fields='id,order_id,amount,method,created,cash_amount,card_amount,transfer_amount';
+   const receiptQuery=(table,balance)=>'SELECT '+fields+','+balance+' FROM '+table+(admin?'':' WHERE cashier=?')+' ORDER BY created DESC,id DESC LIMIT 60';
+   const receipts=(await sql(`SELECT * FROM (${receiptQuery('receipts','0 AS balance_after')}) UNION ALL
+    SELECT * FROM (${receiptQuery('order_payments','balance_after')}) ORDER BY created DESC,id DESC LIMIT 60`,...(admin?[]:[actor.id,actor.id])).all()).results;
    return data({shifts,receipts});
   }
   return bad(404,'Operación no disponible.');

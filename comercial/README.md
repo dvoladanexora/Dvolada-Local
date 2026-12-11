@@ -87,3 +87,88 @@ Demo. Una instalación nueva puede usar `schema.sql` actualizado.
 - Los dibujos son una vista complementaria: la cuadrícula y las comandas
   anteriores siguen disponibles, y Cocina sigue sin ver reservas. Los pedidos
   y recibos conservan el destino escrito en el momento de crearse.
+
+### Inventario, lotes y recetas
+
+Para un D1 existente, después de las migraciones 001/002 y **antes** de activar
+este código, aplicar `migrations/003-inventory-recipes.sql`. Agrega tablas,
+índices y triggers; no importa datos del Demo ni altera ventas, turnos,
+recibos o reservas previas. No crea ingredientes, lotes ni recetas de ejemplo.
+
+- Admin: **Inventario** → crear ingrediente con unidad base (kg, litros o
+  unidades), configurar el mínimo y registrar un lote con cantidad, costo
+  total y vencimiento opcional. El costo es en lempiras y la cantidad admite
+  hasta tres decimales. El día de vencimiento incluye todo ese día en Honduras.
+- Admin: **Menú** → **Receta de…**. Las cantidades corresponden a una porción.
+  La receta se guarda de forma atómica y no pisa una edición concurrente.
+  Un producto sin receta conserva el comportamiento anterior.
+- Cuando Caja envía una comanda, se reservan insumos vigentes de forma atómica
+  con el pedido; una reserva no es un descuento en lote. Si Cocina pulsa
+  **Preparar pedido**, se descuenta de los lotes con primer vencimiento
+  (sin vencimiento al final), y se conserva el costo proporcional de cada
+  lote usado. Cancelar antes de preparar libera la reserva. Si venció un lote
+  mientras el pedido esperaba y ya no alcanza el stock, la preparación no
+  avanza hasta reponer insumos o cancelar el pedido.
+- No se permiten cantidades negativas ni reservar por encima del stock. El
+  historial de costos de preparación está en `inventory_consumption` y
+  todavía no se suma al informe de Contabilidad. Los pedidos anteriores a la
+  migración no reciben reservas estimadas. El límite es 120 ingredientes, 16
+  componentes por plato y 40 lotes vigentes por ingrediente.
+
+### Mermas (opcional, requiere Inventario)
+
+Aplicar `migrations/004-inventory-waste.sql` después de 003 y antes de
+activar este código. No toca caja ni cambia los pedidos existentes.
+En **Inventario → Lotes del ingrediente → Registrar merma del lote**,
+Administración confirma cantidad, motivo y detalle. Se registra quién y
+cuándo descontó el lote y su costo proporcional, sin registrar un egreso
+de caja. La operación no resta cantidades ya reservadas a pedidos. Solo
+podés elegir **Vencido** después de la fecha de vencimiento del lote. Cada
+registro queda en **Ver mermas del lote** y no se modifica ni borra desde
+la interfaz. Si tenés demasiados lotes viejos sin saldo corregido, primero
+registrá su merma: máximo 40 vigentes y 200 con saldo por ingrediente.
+
+### Abonos y división por personas
+
+Aplicar `migrations/005-partial-payments.sql` antes de habilitar el Worker.
+Agrega un registro de pagos por pedido y una vista que combina comprobantes
+anteriores y nuevos sin reclasificarlos ni modificar sus identificadores.
+
+- En Caja, después de que el pedido figure **Listo**, elegir **Todo el
+  saldo**, **Pago parcial** o **Dividir saldo por personas**. La división
+  reparte los centavos sobrantes entre las primeras partes. Confirmá
+  únicamente después de recibir cada pago. Efectivo, tarjeta, transferencia
+  y mixto son medios registrados; el programa no procesa la transacción.
+- Cada pago genera su propio comprobante, accesible en 58/80 mm. Los abonos
+  muestran el saldo antes y después; el primer y único pago total conserva
+  el recibo detallado. Los comprobantes no son facturas fiscales.
+- Un abono no marca un pedido como cobrado ni libera la mesa. Al completar
+  el saldo, el pedido queda cobrado y deja la lista activa, no se registra
+  como «entregado». El cierre incluye los pagos registrados, pero sigue
+  bloqueado mientras haya pedidos abiertos o sin liquidar en el turno.
+- Se pueden registrar hasta 99 abonos antes de la liquidación. Si dos cajas
+  intentan cobrar el mismo saldo, solo se acepta la primera confirmación;
+  la otra debe actualizar el pedido y revisar el comprobante antes de
+  registrar otro pago. Si falta conexión, no cobrar físicamente de nuevo:
+  revisar Comprobantes y reintentar el mismo registro si corresponde.
+- La división es por importe dentro de un pedido, no por artículos ni por
+  varias comandas combinadas. La sugerencia de partes restantes se conserva
+  en la sesión de la caja y se descarta si cambió el saldo en otra caja.
+
+**Reversión:** si ya existe algún registro en `order_payments`, no volver a
+un Worker que consulte únicamente `receipts`: dejaría fuera dinero legítimo
+del arqueo. Para un incidente, detener nuevos cobros y conservar un Worker
+que lea la vista unificada hasta conciliar y preparar la corrección.
+
+El nuevo flujo queda apagado por defecto. Activarlo para la instalación con
+`LOCAL_PARTIAL_PAYMENTS="1"` una vez preparada la migración. Quitar esa
+variable o cambiarla a otro valor pausa únicamente los nuevos pagos por
+partes: saldos, comprobantes y totales siguen visibles; un pedido que ya
+tiene abonos se debe liquidar cuando se reactive el flujo. Caja puede seguir
+registrando pagos únicos en pedidos sin abonos. Reintentar el mismo
+identificador de un pago aceptado devuelve su comprobante aun en pausa.
+### Contabilidad · administración
+
+La migración `006-accounting-report-dates.sql` agrega solo índices; aplicarla antes de poner el Worker con Contabilidad. El panel no registra ni modifica operaciones. Cambia el rango (máximo 31 días de Honduras) para revisar importes registrados por efectivo, tarjeta o transferencia, egresos registrados por categoría, insumos utilizados en cocina y mermas registradas. Un pago mixto se reparte entre métodos y entra una vez en el total. Consumo y mermas no son egresos adicionales y no se restan para inferir utilidades. El resumen CSV contiene totales, no datos de clientes ni transacciones individuales.
+
+El costo por plato es una estimación actual de ingredientes del siguiente lote vigente por ingrediente, no costo histórico. Si un lote no alcanza una porción, no tiene costo registrado o falta la receta, no se presenta costo/margen completo. No incluye mano de obra, costos indirectos, impuestos, conciliación bancaria, cuentas por cobrar o pagos a proveedores que nunca se registraron como un egreso. Períodos demasiado densos se rechazan con instrucciones para reducir el rango; no se presentan totales truncados.

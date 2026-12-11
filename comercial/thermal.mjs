@@ -8,6 +8,10 @@ const money=(title,value)=>row(title,fmt(value));
 const methods={efectivo:'Efectivo',tarjeta:'Tarjeta',transferencia:'Transferencia',mixto:'Mixto'};
 const categories={compra:'Compra',pago:'Pago',otro:'Otro'};
 function receipt(r){
+ if(r.installment)return row('Recibo',r.id)+row('Pedido',r.order_id)+row('Fecha',time(r.created))+row('Atendido por',r.cashier)+row('Destino',r.destination)+
+ `<section><h2>${r.balance_after?'Abono recibido':'Pago final recibido'}</h2>${money('Total del pedido',r.order_total)}${money('Saldo antes del pago',r.balance_before)}
+ ${r.cash_amount?money('Efectivo',r.cash_amount):''}${r.card_amount?money('Tarjeta',r.card_amount):''}${r.transfer_amount?money('Transferencia',r.transfer_amount):''}
+ ${money('Total recibido',r.amount)}${money('Saldo después del pago',r.balance_after)}</section>`;
  return row('Recibo',r.id)+row('Fecha',time(r.created))+row('Atendido por',r.cashier)+row('Destino',r.destination)+
  `<section><h2>Detalle</h2>${r.lines.map(x=>money(x.qty+' × '+x.label,x.qty*x.unit)).join('')}</section>`+
  `<section><h2>Pago registrado · ${esc(methods[r.method]||r.method)}</h2>${r.cash_amount?money('Efectivo',r.cash_amount):''}${r.card_amount?money('Tarjeta',r.card_amount):''}${r.transfer_amount?money('Transferencia',r.transfer_amount):''}${money('Total recibido',r.amount)}</section>`;

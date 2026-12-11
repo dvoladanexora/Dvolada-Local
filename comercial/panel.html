@@ -18,7 +18,14 @@
  .reservation-window{width:min(95vw,520px);max-height:90dvh;overflow:auto;background:#102037;color:white;border:1px solid #91a1be;border-radius:12px;padding:1rem}
  .reservation-window::backdrop{background:#030910bd}.reservation-window p{overflow-wrap:anywhere}
  .reservation-window input,.reservation-window select,.dining-item input{min-width:0;width:100%}
- </style></head>
+ .checkout-field[hidden]{display:none} .checkout-shares{overflow-wrap:anywhere}
+  .accounting-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:12px}
+ .accounting-grid section,.accounting-costs section{margin:0}
+ .accounting-grid dl{margin-bottom:0}.accounting-grid dl div{display:flex;justify-content:space-between;gap:1rem;margin:.4rem 0}
+ .accounting-grid dd{margin-left:0;font-weight:650;white-space:nowrap}.accounting-costs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:10px;}
+ .accounting-costs strong{overflow-wrap:anywhere}.accounting-period{display:flex;gap:12px;align-items:end;flex-wrap:wrap}
+ .accounting-period input{box-sizing:border-box;max-width:100%}.accounting-period label{min-width:0}
+</style></head>
 <body><header><h1>Dvolada Local</h1><p class="muted">Piloto de operación compartida · solo datos ficticios</p></header><p id="notice" role="status" aria-live="polite"></p><main id="app"></main>
 <script nonce="%%NONCE%%">
 'use strict';
@@ -50,6 +57,7 @@ async function unlockKitchenBell(){
 const $=id=>document.getElementById(id),app=$('app'),notice=$('notice');
 let viewer=null,epoch=0,working=false,currentView='';
 let basket=[],basketShift=null,basketDest='Para llevar',orderAttempt=null,basketTable=null,chooseTable=null,selectedSalon='';
+const payoutRetries=new Map(),payoutPlans=new Map();
 const make=(tag,text)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;return e;};
 const button=(text,fn)=>{const b=make('button',text);b.type='button';b.addEventListener('click',()=>void invoke(fn,b));return b;};
 const money=n=>'L '+(n/100).toFixed(2);
@@ -92,7 +100,7 @@ function secret(parent,title,value,next){
  parent.append(lab,make('p','Guardalo en un gestor de contraseñas. No lo compartás con otros empleados.'),button('Continuar',next));
 }
 function showLogin(){
- epoch++;currentView='';basket=[];basketShift=null;basketDest='Para llevar';orderAttempt=null;basketTable=null;chooseTable=null;selectedSalon='';app.replaceChildren();
+ epoch++;currentView='';basket=[];basketShift=null;basketDest='Para llevar';orderAttempt=null;basketTable=null;chooseTable=null;selectedSalon='';payoutRetries.clear();payoutPlans.clear();app.replaceChildren();
  const sign=card('Entrar a tu negocio'),activation=card('Activar cuenta individual'),grid=make('div');grid.className='grid';
  for(const [box,path,caption] of [[sign,'login','Iniciar sesión'],[activation,'activate','Activar cuenta']]){
   const [ul,u]=field('Usuario'),[pl,p]=field(path==='login'?'Contraseña':'Código de activación','password');u.autocomplete='username';p.autocomplete=path==='login'?'current-password':'one-time-code';
@@ -109,7 +117,7 @@ function showLogin(){
 }
 function nav(view){
  const bar=make('div');bar.className='actions';
- for(const [id,name] of [['inicio','Operación'],...(viewer.role!=='cocina'?[['mesas','Mesas'],['comprobantes','Comprobantes']]:[]),...(viewer.role==='admin'?[['personal','Personal'],['catalogo','Menú'],['inventario','Inventario'],['reporte','Reporte']]:[])]){
+ for(const [id,name] of [['inicio','Operación'],...(viewer.role!=='cocina'?[['mesas','Mesas'],['comprobantes','Comprobantes']]:[]),...(viewer.role==='admin'?[['personal','Personal'],['catalogo','Menú'],['inventario','Inventario'],['reporte','Reporte'],['contabilidad','Contabilidad']]:[])]){
   if(id===view)continue;bar.append(button(name,()=>dashboard(id)));
  }
  bar.append(button('Cerrar sesión',async()=>{await req('logout',{});viewer=null;showLogin();}));return bar;
@@ -120,6 +128,7 @@ async function dashboard(view='inicio'){
  if(view==='personal')await team(target);
  else if(view==='catalogo')await catalog(target);
  else if(view==='inventario'&&viewer.role==='admin')await inventory(target);
+ else if(view==='contabilidad'&&viewer.role==='admin')await accounting(target);
  else if(view==='reporte')await report(target);
  else if(view==='comprobantes')await report(target,true);
  else if(view==='mesas'&&viewer.role!=='cocina')await tables(target);
@@ -281,8 +290,84 @@ async function report(target,history=false){
   const tile=make('section');tile.append(make('strong','Cierre '+new Date(s.closed*1000).toLocaleString('es-HN')),make('p','Esperado '+money(s.expected)+' · Contado '+money(s.counted)+' · Diferencia '+money(s.counted-s.expected)),make('p','Efectivo '+money(s.closed_cash)+' · Tarjeta '+money(s.closed_card)+' · Transferencia '+money(s.closed_transfer)+' · Egresos '+money(s.closed_expenses)));
   tile.append(printGroup('cierre',s.id));box.append(tile);
  }
- for(const x of receipts){const tile=make('section');tile.append(make('strong','Recibo '+x.id.slice(0,8)+' · '+money(x.amount)+' · '+x.method),printGroup('recibo',x.id));box.append(tile);}
+ for(const x of receipts){const tile=make('section');tile.append(make('strong','Recibo '+x.id.slice(0,8)+' · '+money(x.amount)+' · '+x.method+(x.balance_after>0?' · Saldo posterior '+money(x.balance_after):'')),printGroup('recibo',x.id));box.append(tile);}
  target.append(box);
+}
+const hnToday=()=>new Date(Date.now()-6*60*60*1000).toISOString().slice(0,10);
+const accountingSections=[
+ ['Cobros registrados','payments', [['Total cobrado','total'],['Efectivo','cash'],['Tarjeta','card'],['Transferencia','transfer']]],
+ ['Egresos registrados','expenses',[['Total de egresos','total'],['Compras','purchase'],['Pagos','payment'],['Otros','other']]],
+ ['Consumo de cocina','usage',[['Costo de ingredientes utilizados','cost']]],
+ ['Mermas de inventario','waste',[['Costo del producto perdido','cost']]]
+];
+function exportAccounting(report){
+ const rows=[
+  ['Inicio (Honduras)','Cierre (Honduras)','Categoría','Concepto','Importe L'],
+  ...accountingSections.flatMap(([title,id,lines])=>lines.map(([caption,key])=>[report.from,report.to,title,caption,(report[id][key]/100).toFixed(2)]))
+ ];
+ // Only fixed labels, validated ISO dates and cent-safe numeric amounts are exported.
+ const csv=rows.map(row=>row.map(x=>'"'+String(x).replaceAll('"','""')+'"').join(',')).join('\r\n');
+ const url=URL.createObjectURL(new Blob(['\uFEFF'+csv+'\r\n'],{type:'text/csv;charset=utf-8'}));
+ const a=make('a');a.href=url;a.download='dvolada-contabilidad-'+report.from+'_'+report.to+'.csv';
+ document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
+}
+async function accounting(target){
+ const pane=card('Contabilidad'),today=hnToday(),form=make('form');
+ const [fl,from]=field('Desde','date',today),[tl,to]=field('Hasta','date',today);
+ from.required=to.required=true;from.max=to.max=today;
+ const view=make('div'),feedback=make('p'),filter=make('button','Aplicar fechas');
+ feedback.setAttribute('role','status');filter.type='submit';form.className='accounting-period';form.append(fl,tl,filter);
+ const notes=make('p','Los cobros son importes registrados, no confirmaciones del banco. Consumo y mermas son costos de inventario, no otros egresos de caja. Este resumen no calcula utilidad neta ni sustituye la contabilidad fiscal.');
+ notes.className='muted';pane.append(form,feedback,notes,view);
+ async function load(){
+  const f=from.value,t=to.value;if(!f||!t||filter.disabled)return;
+  filter.disabled=true;view.replaceChildren();feedback.textContent='Cargando movimientos…';
+  try{
+   const d=await req('accounting?'+new URLSearchParams({from:f,to:t}));
+   const grid=make('div');grid.className='accounting-grid';
+   for(const [title,id,lines] of accountingSections){
+    const box=card(title),list=make('dl');
+    for(const [caption,key] of lines){
+     const row=make('div');row.append(make('dt',caption),make('dd',money(d[id][key])));list.append(row);
+    }
+    box.append(list,make('small',d[id].count+(d[id].count===1?' registro':' registros')));grid.append(box);
+   }
+   view.replaceChildren(grid,button('Descargar resumen CSV',()=>exportAccounting(d)));
+   feedback.textContent='Movimientos del '+d.from+' al '+d.to+' · Hora de Honduras.';
+  }finally{filter.disabled=false;}
+ }
+ form.addEventListener('submit',e=>{e.preventDefault();void load().catch(error=>{
+  feedback.textContent=error.message||'No se pudo cargar la contabilidad.';
+  if(error.status===401){viewer=null;showLogin();msg(feedback.textContent);}
+ });});
+ const costs=card('Costo estimado por plato'),items=make('div'),hint=make('p'),buttons=make('div');
+ items.className='accounting-costs';buttons.className='actions';hint.setAttribute('role','status');
+ costs.append(make('p','Estimación actual de materia prima por porción, no ganancia. Usa el siguiente lote vigente de cada ingrediente; si no tiene costo informado o no alcanza para una porción, se deja incompleto. No incluye mano de obra, gastos ni impuestos.'),hint,items,buttons);
+ let cursor=null,costLoading=false;
+ const next=button('Ver más platos',()=>loadCosts()),retry=button('Actualizar costos',()=>loadCosts(true));
+ buttons.append(next,retry);next.hidden=true;
+ async function loadCosts(reset=false){
+  if(costLoading)return;
+  costLoading=true;next.disabled=retry.disabled=true;
+  try{
+  const page=await req('accounting/catalog'+(!reset&&cursor?'?'+new URLSearchParams({after:cursor}):''));
+  if(reset)items.replaceChildren();
+  for(const x of page.items){
+   const tile=make('section');
+   tile.append(make('strong',x.label),make('p','Precio de venta: '+money(x.price)));
+   if(x.cost===null)tile.append(make('p',x.components?'Costo incompleto · '+x.known+' de '+x.components+' ingredientes con costo y existencia':'Costo no disponible · Sin receta'));
+   else tile.append(make('p','Costo estimado: '+money(x.cost)),make('p','Margen estimado sobre ingredientes: '+money(x.price-x.cost)));
+   items.append(tile);
+  }
+  cursor=page.next;next.hidden=!cursor;
+  hint.textContent=items.childElementCount?items.childElementCount+' productos mostrados.':'No hay productos activos.';
+  }finally{costLoading=false;next.disabled=retry.disabled=false;}
+ }
+ target.append(pane,costs);
+ const results=await Promise.allSettled([load(),loadCosts(true)]);
+ if(results[0].status==='rejected')feedback.textContent=results[0].reason.message;
+ if(results[1].status==='rejected')hint.textContent=results[1].reason.message;
+ const gone=results.find(x=>x.status==='rejected'&&x.reason?.status===401);if(gone)throw gone.reason;
 }
 function closeFields(shift,parent){
  const [type,mode]=select('Cómo contar efectivo',[['total','Total contado'],['bills','Por billetes']]);
@@ -323,19 +408,57 @@ function expenseFields(shift,expenses){
  return box;
 }
 function paymentFields(x,row){
- const amount=x.total,[ml,m]=select('Forma de pago',[...methods,['mixto','Mixto']]);
- const box=make('div');box.className='stack';
+ const due=x.remaining,enabled=viewer.partialPayments===true;
+ const balanceNote=make('p','Cobrado: '+money(x.total-due)+' · Saldo pendiente: '+money(due));
+ if(!enabled&&due!==x.total){row.append(balanceNote,make('p','Este pedido ya tiene abonos. Los pagos por partes están pausados. Consultá sus comprobantes antes de cobrar.'));return;}
+ const [ml,m]=select('Forma de pago',[...methods,['mixto','Mixto']]),
+  [modeLabel,mode]=select('Tipo de cobro',[['total','Todo el saldo'],['part','Pago parcial'],['split','Dividir saldo por personas']]),
+  [amountLabel,entered]=field('Monto del pago parcial (L)','number',''),
+  [peopleLabel,people]=field('Cantidad de personas','number','2'),splitInfo=make('p');
+ const box=make('div');box.className='stack';amountLabel.className='checkout-field';peopleLabel.className='checkout-field';splitInfo.className='checkout-shares';
  const parts=Object.fromEntries([['cash','Efectivo'],['card','Tarjeta'],['transfer','Transferencia']].map(([id,label])=>{
   const [l,i]=field(label+' del pago mixto (L)','number','0');i.min='0';i.step='.01';box.append(l);return [id,i];
  }));
- const show=()=>{box.hidden=m.value!=='mixto';box.style.display=box.hidden?'none':'grid';};m.addEventListener('change',show);show();
- row.append(ml,box,button('Registrar cobro '+money(amount),async()=>{
-  const method=m.value,paid=method==='mixto'?Object.fromEntries(Object.entries(parts).map(([k,i])=>[k,cents(i.value)])):undefined;
+ const stored=payoutPlans.get(x.id);let plan=enabled&&stored?.due===due?stored:null;
+ if(plan){mode.value='split';people.value=String(plan.parts.length);}
+ else payoutPlans.delete(x.id);
+ entered.min='.01';entered.max=(due/100).toFixed(2);entered.step='.01';people.min='2';people.max=String(Math.max(2,Math.min(50,due)));people.step='1';
+ function splitShares(){
+  if(plan&&plan.parts.length)return plan.parts;
+  const n=Number(people.value);if(!Number.isInteger(n)||n<2||n>50||n>due)return [];
+  const each=Math.floor(due/n),left=due%n;return Array.from({length:n},(_,i)=>each+(i<left?1:0));
+ }
+ const payable=()=>mode.value==='total'?due:mode.value==='part'?cents(entered.value):splitShares()[0];
+ const send=button('',async()=>{
+  const amount=payable(),method=m.value,paid=method==='mixto'?Object.fromEntries(Object.entries(parts).map(([k,i])=>[k,cents(i.value)])):undefined;
+  if(!Number.isSafeInteger(amount)||amount<1||amount>due)throw Error('Ingresá un monto mayor a cero y no mayor al saldo.');
   if(paid&&(Object.values(paid).some(v=>v===null)||Object.values(paid).filter(v=>v>0).length<2||Object.values(paid).reduce((a,b)=>a+b,0)!==amount))throw Error('Repartí el monto exacto entre al menos dos formas de pago.');
-  if(confirm('¿Confirmás que el pago ya se recibió por fuera de la app?')){
-   const result=await req('orders/'+x.id+'/pay',{op:uuid(),amount,method,parts:paid});await dashboard();doneWithPrint('Recibo '+result.receipt.slice(0,8)+' registrado.','recibo',result.receipt);
+  const payload={amount,method,parts:paid,...(enabled?{balance:due}:{})},fingerprint=JSON.stringify(payload);
+  if(payoutRetries.get(x.id)?.fingerprint!==fingerprint){
+   if(!confirm('¿Confirmás que ya recibiste '+money(amount)+' por fuera de la app?'))return;
+   payoutRetries.set(x.id,{fingerprint,op:uuid()});
   }
- }));
+  let result;
+  try{result=await req('orders/'+x.id+'/pay',{...payload,op:payoutRetries.get(x.id).op});}
+  catch(e){if(!e.status)throw Error('No se confirmó el registro. Revisá Comprobantes antes de cobrar otra vez; reintentar aquí conserva el mismo recibo.');throw e;}
+  payoutRetries.delete(x.id);
+  if(mode.value==='split'&&result.remaining>0){
+   const remainingParts=splitShares().slice(1);
+   if(remainingParts.length)payoutPlans.set(x.id,{due:result.remaining,parts:remainingParts});
+  }else payoutPlans.delete(x.id);
+  await dashboard();doneWithPrint('Recibo '+result.receipt.slice(0,8)+(result.remaining>0?' registrado. Saldo pendiente '+money(result.remaining)+'.':' registrado. Cuenta pagada.'),'recibo',result.receipt);
+ });
+ const show=()=>{
+  box.hidden=m.value!=='mixto';box.style.display=box.hidden?'none':'grid';
+  amountLabel.hidden=mode.value!=='part';peopleLabel.hidden=mode.value!=='split';splitInfo.hidden=mode.value!=='split';
+  people.disabled=!!plan;
+  const amount=payable(),shares=splitInfo.hidden?[]:splitShares();
+  splitInfo.textContent=shares.length?'Partes restantes: '+shares.map(money).join(' · ')+'; confirmá y registrá cada pago por separado.':'Ingresá de 2 a 50 personas sin crear partes inferiores a L 0.01.';
+  send.textContent=Number.isSafeInteger(amount)&&amount>0?'Registrar cobro '+money(amount):'Registrar cobro';
+ };
+ m.addEventListener('change',show);mode.addEventListener('change',()=>{if(mode.value!=='split'){plan=null;payoutPlans.delete(x.id);}show();});
+ entered.addEventListener('input',show);people.addEventListener('input',show);show();
+ row.append(balanceNote,...(enabled?[modeLabel,amountLabel,peopleLabel,splitInfo]:[]),ml,box,send);
 }
 const diningStatus=table=>!table.active?'inactiva':table.occupied?'ocupada':table.reserved?'reservada':'libre';
 const localDateText=value=>new Date(value*1000).toLocaleString('es-HN',{dateStyle:'short',timeStyle:'short'});
