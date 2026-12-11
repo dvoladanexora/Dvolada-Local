@@ -16,10 +16,10 @@ async function formBody(r){
  while(true){const x=await read.read();if(x.done)break;n+=x.value.length;if(n>4096){await read.cancel();return null;}body+=d.decode(x.value,{stream:true});}
  return new URLSearchParams(body+d.decode());
 }
+// This verifier is only for bootstrap credentials generated from 24 random bytes.
 async function verify(pass,salt,hash){
- const k=await crypto.subtle.importKey('raw',enc.encode(pass),'PBKDF2',false,['deriveBits']);
- const a=new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:bytes(salt),iterations:310000},k,256));
- const b=bytes(hash);let diff=a.length^b.length;for(let i=0;i<a.length;i++)diff|=a[i]^(b[i]??0);return diff===0;
+ const a=bytes(await digest(salt+':'+pass)),b=bytes(hash);
+ let diff=a.length^b.length;for(let i=0;i<a.length;i++)diff|=a[i]^(b[i]??0);return diff===0;
 }
 export default {async fetch(r,e){
  const u=new URL(r.url),p=u.pathname;

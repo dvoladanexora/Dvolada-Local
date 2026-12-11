@@ -1,9 +1,9 @@
-const assert=require('node:assert/strict'),fs=require('node:fs'),{pbkdf2Sync}=require('node:crypto'),http=require('node:http');
+const assert=require('node:assert/strict'),fs=require('node:fs'),{createHash}=require('node:crypto'),http=require('node:http');
 const {Miniflare}=require(process.env.MINIFLARE_PATH);
 const {chromium}=require(process.env.SIAC_QA_PLAYWRIGHT_PATH);
 (async()=>{
- const salt='a'.repeat(32), password='solo-prueba-local-NO-PROD', hash=pbkdf2Sync(password,Buffer.from(salt,'hex'),310000,32,'sha256').toString('hex');
- const mf=new Miniflare({modules:true,scriptPath:'worker.generated.mjs',compatibilityDate:'2026-12-10',bindings:{ADMIN_VERIFIER:salt+':'+hash,LOGIN_LIMIT:{success:true}},d1Databases:{DEMO_AUTH:'auth-qa'}});
+ const salt='a'.repeat(32), password='solo-prueba-local-NO-PROD', hash=createHash('sha256').update(salt+':'+password).digest('hex');
+ const mf=new Miniflare({modules:true,scriptPath:'worker.generated.mjs',compatibilityDate:'2026-05-15',bindings:{ADMIN_VERIFIER:salt+':'+hash,LOGIN_LIMIT:{success:true}},d1Databases:{DEMO_AUTH:'auth-qa'}});
  const bindings=await mf.getBindings(), db=bindings.DEMO_AUTH;
  await db.batch(fs.readFileSync('0001_demo_sessions.sql','utf8').split(';').filter(v=>v.trim()).map(s=>db.prepare(s)));
  // The local harness supplies a rate-limit service stub; deployed Worker uses the real binding.
