@@ -5,9 +5,9 @@ const {chromium}=require(process.env.SIAC_QA_PLAYWRIGHT_PATH);
  const salt='a'.repeat(32), password='solo-prueba-local-NO-PROD', hash=createHash('sha256').update(salt+':'+password).digest('hex');
  const mf=new Miniflare({modules:true,scriptPath:'worker.generated.mjs',compatibilityDate:'2026-05-15',bindings:{ADMIN_VERIFIER:salt+':'+hash,LOGIN_LIMIT:{success:true}},d1Databases:{DEMO_AUTH:'auth-qa'}});
  const bindings=await mf.getBindings(), db=bindings.DEMO_AUTH;
- await db.batch(fs.readFileSync('0001_demo_sessions.sql','utf8').split(';').filter(v=>v.trim()).map(s=>db.prepare(s)));
+ await db.batch(fs.readFileSync('migrations/0001_demo_sessions.sql','utf8').split(';').filter(v=>v.trim()).map(s=>db.prepare(s)));
  // The local harness supplies a rate-limit service stub; deployed Worker uses the real binding.
- const worker=(await import('./worker.generated.mjs')).default;
+ const worker=(await import('../worker.generated.mjs')).default;
  let rate=true;
  const e={DEMO_AUTH:db,ADMIN_VERIFIER:salt+':'+hash,LOGIN_LIMIT:{limit:async()=>({success:rate})}};
  const base='https://demo.example.test';
@@ -37,6 +37,14 @@ const {chromium}=require(process.env.SIAC_QA_PLAYWRIGHT_PATH);
   await p.getByRole('button',{name:'Iniciar sesión',exact:true}).click();
   await p.locator('#dock').waitFor();await p.locator('#dock [data-action=dl-more]').click();
   await p.locator('#dock [data-to=finance]').click();await p.getByText('Costos y márgenes por plato',{exact:true}).waitFor();
+  let checks=0;
+  p.on('request',r=>{if(new URL(r.url()).pathname==='/acceso/estado')checks++;});
+  await Promise.all([p.waitForResponse(r=>r.url().endsWith('/acceso/estado')&&r.status()===204),p.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))]);
+  await p.evaluate(()=>{for(let i=0;i<5;i++)document.dispatchEvent(new Event('visibilitychange'));});
+  await p.waitForTimeout(250);
+  assert.equal(checks,1);
+  await Promise.all([p.waitForResponse(r=>r.url().endsWith('/acceso/estado')&&r.status()===204),p.evaluate(()=>window.dispatchEvent(new Event('online')))]);
+  assert.equal(checks,2);
   await p.getByRole('button',{name:'Cerrar sesión',exact:true}).click();await p.getByRole('button',{name:'Iniciar sesión',exact:true}).waitFor();assert.equal(await p.locator('#dock').count(),0);
  }finally{await b.close();server.close();await mf.dispose();fs.rmSync(temp,{recursive:true,force:true});}
  console.log('PASS credential, no app without session, rate check, cookie, hashed sessions, server logout, mobile login and Contabilidad.');

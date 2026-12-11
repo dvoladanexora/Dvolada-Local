@@ -291,7 +291,8 @@ document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement
   'use strict';
   const originalLogo=document.querySelector('.official-dvolada-logo')?.getAttribute('src')||''; const nexoraLogo=document.querySelector('.official-nexora-logo')?.getAttribute('src')||'';
   const oldRender=render,oldAct=act,oldTables=tables;
-  const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/Tegucigalpa',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+  const fiscalDay=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Tegucigalpa',year:'numeric',month:'2-digit',day:'2-digit'});
+  const today=()=>renderIndex?.date??fiscalDay.format(Date.now());
   const uid=()=>globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
   const modes=[...menu,['catalog','▧','Menú'],['finance','▥','Contabilidad']];
   const defaultDock=['home','tables','orders','pos','kitchen'];
@@ -320,14 +321,31 @@ document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement
   let more=false,alertOpen=false,inventoryFilter='all',paymentScope=null,dialog=null,ctx=null,lastRepeat=Date.now(),dragId=null,rolePreview=null,receiving=false,paymentRevision=null,paymentBusy=false,audioResume=null;const oldSave=save;save=function(){if(!receiving)oldSave();};
   const scopeOrders=()=>state.orders.filter(o=>o.status!=='cancelled'&&(paymentScope?.table?o.table===paymentScope.table:o.id===paymentScope?.order));
   const allUnits=orders=>orders.flatMap(o=>o.items.flatMap((i,k)=>Array.from({length:i.qty},(_,n)=>({key:`${o.id}:${k}:${n}`,name:i.name,price:i.price,order:o.id,ready:['ready','delivered'].includes(o.status)}))));
-  const allocations=()=>{const m=new Map();for(const s of state.sales)for(const x of s.allocations||[])m.set(x.key,(m.get(x.key)||0)+x.amount);return m;};
+  let renderIndex=null;
+  const allocations=()=>{if(renderIndex?.paid)return renderIndex.paid;const m=new Map();for(const s of state.sales)for(const x of s.allocations||[])m.set(x.key,(m.get(x.key)||0)+x.amount);if(renderIndex)renderIndex.paid=m;return m;};
   const unpaid=orders=>{const paid=allocations();return allUnits(orders).map(u=>({...u,balance:Math.max(0,u.price-(paid.get(u.key)||0))})).filter(u=>u.balance>0);};
   const balance=orders=>unpaid(orders).reduce((a,u)=>a+u.balance,0);
   const tableOrders=id=>state.orders.filter(o=>o.table===id&&o.status!=='cancelled');
-  function syncTables(){state.tables.forEach(t=>{const open=balance(tableOrders(t.id))>0||tableOrders(t.id).some(o=>['new','preparing'].includes(o.status));if(open)t.status='occupied';else if(t.status==='occupied')t.status='free';});}
+  function syncTables(){
+    const occupied=new Set(),paid=allocations();
+    for(const o of state.orders){
+      if(!o.table||o.status==='cancelled'||occupied.has(o.table))continue;
+      if(o.status==='new'||o.status==='preparing'||o.items.some((item,k)=>{
+        for(let n=0;n<item.qty;n++)if(item.price>(paid.get(`${o.id}:${k}:${n}`)||0))return true;
+        return false;
+      })) occupied.add(o.table);
+    }
+    for(const t of state.tables)if(occupied.has(t.id))t.status='occupied';else if(t.status==='occupied')t.status='free';
+  }
   const expiring=(l,days=7)=>{if(!l.expiry||l.qty<=0)return false;const d=new Date(l.expiry+'T00:00:00Z')-new Date(today()+'T00:00:00Z');return Number.isFinite(d)&&d<=days*86400000;};
   const usable=i=>(i.lots||[]).filter(l=>!l.expiry||l.expiry>=today()).reduce((s,l)=>s+l.qty,0)-(i.deficit||0);
-  const reserved=id=>state.orders.filter(o=>o.status==='new').flatMap(o=>o.recipeReserved||[]).filter(x=>x.id===id).reduce((s,x)=>s+x.qty,0);
+  const reserved=id=>{
+    if(renderIndex?.reserved)return renderIndex.reserved.get(id)||0;
+    if(!renderIndex){let n=0;for(const o of state.orders)if(o.status==='new')for(const x of o.recipeReserved||[])if(x.id===id)n+=x.qty;return n;}
+    const totals=new Map();
+    for(const o of state.orders)if(o.status==='new')for(const x of o.recipeReserved||[])totals.set(x.id,(totals.get(x.id)||0)+x.qty);
+    renderIndex.reserved=totals;return totals.get(id)||0;
+  };
   const available=i=>usable(i)-reserved(i.id);
   const ingredient=id=>state.ingredients.find(i=>i.id===id);
   function required(cart){const m=new Map();for(const row of cart){const p=state.products.find(p=>p.id===row.id);for(const x of p?.recipe||[])m.set(x.id,(m.get(x.id)||0)+x.qty*row.qty);}return [...m].map(([id,qty])=>({id,qty}));}
@@ -413,9 +431,9 @@ document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement
   function notify(o,type){state.alerts.unshift({id:uid(),order:o.id,type,text:`${o.table||'Para llevar'} · ${o.id} ${type==='new'?'nuevo pedido':type==='ready'?'comida lista':'en preparación'}`,read:false,date:Date.now()});state.alerts=state.alerts.slice(0,100);if(type!=='preparing')play(type);toast(state.alerts[0].text);}
   function homeView(){
     const live=state.orders.filter(o=>o.status!=='cancelled'), low=state.ingredients.filter(i=>available(i)<=i.min).sort((a,b)=>available(a)-available(b)),expires=state.ingredients.flatMap(i=>i.lots.filter(l=>expiring(l)).map(l=>({i,l}))).sort((a,b)=>a.l.expiry.localeCompare(b.l.expiry));
-    const sales=state.sales.filter(s=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/Tegucigalpa',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(s.date))===today()).reduce((a,s)=>a+s.amount,0);
+    const date=today(), sales=state.sales.filter(s=>dayOf(s.date)===date).reduce((a,s)=>a+s.amount,0);
     const link=(label,sub,to)=>`<button class="dl-summary" data-action="navigate" data-to="${to}"><span class="muted small">${label}</span><strong>${sub}</strong><span class="muted tiny">Ver módulo ›</span></button>`;
-    return head('Resumen','Vista rápida del negocio · '+esc(today()))+`<div class="grid grid-3">${link('Ventas de hoy',price(sales),'reports')}${link('Pedidos de hoy',live.filter(o=>new Date(o.created).toLocaleDateString('en-CA',{timeZone:'America/Tegucigalpa'})===today()).length,'orders')}${link('Estado de caja',state.activeShift?'Abierta':'Cerrada','pos')}</div><div class="grid grid-3" style="margin-top:16px"><section class="card"><h2 class="card-title">Estado operativo</h2>${link('Mesas ocupadas / libres',state.tables.filter(t=>t.status==='occupied').length+' / '+state.tables.filter(t=>t.status==='free').length,'tables')}${link('Pedidos en preparación',live.filter(o=>o.status==='preparing').length,'kitchen')}</section><section class="card"><h2 class="card-title">Alertas de inventario</h2>${low.slice(0,4).map(i=>`<div class="status-row"><span>${esc(i.name)}</span><span class="pill ${stateColor(i)}">${fmtQty(available(i))} ${esc(i.unit)} · ${stateLabel(i)}</span></div>`).join('')||'<p class="success">Todo en orden</p>'}${btn('Ver alertas ›','dl-inventory','data-id="low"','btn btn-subtle')}</section><section class="card"><h2 class="card-title">Próximos vencimientos</h2>${expires.slice(0,4).map(({i,l})=>`<div class="status-row"><span>${esc(i.name)}</span><span class="pill ${l.expiry<=today()?'red':'orange'}">${esc(l.expiry)}</span></div>`).join('')||'<p class="success">Sin vencimientos próximos</p>'}${btn('Ver vencimientos ›','dl-inventory','data-id="expiry"','btn btn-subtle')}</section></div>`;
+    return head('Resumen','Vista rápida del negocio · '+esc(today()))+`<div class="grid grid-3">${link('Ventas de hoy',price(sales),'reports')}${link('Pedidos de hoy',live.filter(o=>dayOf(o.created)===date).length,'orders')}${link('Estado de caja',state.activeShift?'Abierta':'Cerrada','pos')}</div><div class="grid grid-3" style="margin-top:16px"><section class="card"><h2 class="card-title">Estado operativo</h2>${link('Mesas ocupadas / libres',state.tables.filter(t=>t.status==='occupied').length+' / '+state.tables.filter(t=>t.status==='free').length,'tables')}${link('Pedidos en preparación',live.filter(o=>o.status==='preparing').length,'kitchen')}</section><section class="card"><h2 class="card-title">Alertas de inventario</h2>${low.slice(0,4).map(i=>`<div class="status-row"><span>${esc(i.name)}</span><span class="pill ${stateColor(i)}">${fmtQty(available(i))} ${esc(i.unit)} · ${stateLabel(i)}</span></div>`).join('')||'<p class="success">Todo en orden</p>'}${btn('Ver alertas ›','dl-inventory','data-id="low"','btn btn-subtle')}</section><section class="card"><h2 class="card-title">Próximos vencimientos</h2>${expires.slice(0,4).map(({i,l})=>`<div class="status-row"><span>${esc(i.name)}</span><span class="pill ${l.expiry<=today()?'red':'orange'}">${esc(l.expiry)}</span></div>`).join('')||'<p class="success">Sin vencimientos próximos</p>'}${btn('Ver vencimientos ›','dl-inventory','data-id="expiry"','btn btn-subtle')}</section></div>`;
   }
   function posView(){
     const products=state.products.filter(p=>!p.paused&&(state.selectedCategory==='Todos'||p.category===state.selectedCategory));
@@ -489,7 +507,6 @@ document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement
     });
   }
   let finFrom='',finTo='';
-  const fiscalDay=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Tegucigalpa',year:'numeric',month:'2-digit',day:'2-digit'});
   const dayOf=ts=>Number.isFinite(ts)?fiscalDay.format(ts):'';
   function financeData(all=false){
     const within=ts=>{const d=dayOf(ts);return !!d&&(all||(!finFrom||d>=finFrom)&&(!finTo||d<=finTo));};
@@ -565,7 +582,7 @@ document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement
         entry.method=method;entry.paidAt=Date.now();
       }
       if(!persistCash(latest))return;
-      closeDialog();render();toast('Registro guardado.');
+      closeDialog();renderView();toast('Registro guardado.');
     });
   }
   function financeExport(){
@@ -582,6 +599,9 @@ document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement
 
   function renderDock(){const d=state.dockPrefs,allowed=m=>!rolePreview||m[0]!=='finance'&&rolePreview.includes(m[0]);const pinned=d.ids.map(id=>modes.find(m=>m[0]===id)).filter(m=>m&&allowed(m));const extra=modes.filter(m=>!d.ids.includes(m[0])&&allowed(m));dock.dataset.width=dockWidth(d);dock.classList.toggle('dl-floating',d.mode==='floating');dock.classList.toggle('dl-hidden',d.mode==='hidden');dock.classList.toggle('dl-icons',!d.labels);const nav=([id,ico,label])=>`<button data-action="navigate" data-to="${id}" class="dock-btn ${state.active===id?'active':''}" title="${esc(label)}" aria-current="${state.active===id?'page':'false'}"><span class="dock-icon">${ico}</span><span>${esc(label)}</span></button>`;dock.innerHTML='<div class="dock-track">'+pinned.map(nav).join('')+`<button class="dock-btn" data-action="dl-more" title="Más opciones" aria-expanded="${more}"><span class="dock-icon">⋯</span><span>Más opciones</span></button></div>${more?`<div class="dl-more">${extra.map(nav).join('')||'<span class="muted small">No hay más módulos</span>'}</div>`:''}`;}
   render=function(){init();syncTables();const v=state.active;if(rolePreview&&(v==='finance'||!rolePreview.includes(v))){state.active=rolePreview.find(r=>r!=='finance')||'home';}if(state.active==='finance'){save();el.innerHTML=financeView();}else if(state.active==='catalog'){save();el.innerHTML=catalogView();}else oldRender();renderDock();updateRestaurantBrand();const sync=document.getElementById('sync-status');if(sync)sync.textContent='Demo · Datos locales';const top=document.querySelector('.top-actions');if(top){const old=top.querySelector('.dl-notify');old?.remove();const box=document.createElement('div');box.className='dl-notify';box.innerHTML=`${rolePreview?btn('Salir de vista de rol','dl-role-exit','','btn btn-subtle'):''}<button class="btn btn-subtle" aria-label="Notificaciones" data-action="dl-bell">🔔 ${state.alerts.filter(n=>!n.read).length||''}</button>${alertOpen?`<div class="dl-alert-list"><h3>Notificaciones</h3>${state.alerts.slice(0,12).map(n=>`<button class="dl-alert" data-action="dl-open-notice" data-id="${esc(n.id)}"><b>${esc(n.text)}</b><small>${shortDate(n.date)}</small></button>`).join('')||'<p>Sin avisos.</p>'}${btn('Marcar como leídas','dl-read','','btn btn-subtle')}</div>`:''}`;top.prepend(box);}};
+  const renderBusiness=render;
+  render=function(){const previous=renderIndex;renderIndex={date:fiscalDay.format(Date.now())};try{renderBusiness();}finally{renderIndex=previous;}};
+  function renderView(){const previous=receiving;receiving=true;try{render();}finally{receiving=previous;}}
   function openShift(){modal('Apertura de caja',`<p class="muted">Registra el fondo inicial antes de tomar pedidos.</p>${field('Responsable','dl-cashier','Administrador demo')}${field('Fondo inicial (L)','dl-opening','0','number','min="0" step=".01"')}${field('Observaciones','dl-shift-note','')}${btn('Confirmar apertura','dl-confirm-open','','btn btn-primary')}`);}
   let cashBusy=false;
   const expenseCategories=[['compra','Compra'],['pago','Pago'],['otro','Otro egreso']];
@@ -660,6 +680,17 @@ document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement
     catch{toast('No se pudieron guardar los cambios. La caja quedó como estaba.');return false;}
     applySharedState(latest);return true;
   }
+  function submitOpen(){
+    const current=dialog,opening=asCents(value('dl-opening')),cashier=value('dl-cashier').trim(),note=value('dl-shift-note');
+    if(opening===null||!cashier)return toast('Completa responsable y fondo válido');
+    void commitCashChange(current,latest=>{
+      if(latest.activeShift){applySharedState(latest);closeDialog();renderView();return toast('La caja ya fue abierta. No se creó otro turno.');}
+      const shift={id:uid(),cashier,opening,opened:Date.now(),note};
+      latest.shifts.push({...shift});latest.shift=shift;latest.activeShift=true;latest.opening=opening;
+      if(!persistCash(latest))return;
+      closeDialog();renderView();toast('Caja abierta.');
+    });
+  }
   function submitExpense(){
     const current=dialog,meta=current?.dlCash,raw=value('dl-expense-amount'),amount=asCents(raw),reason=value('dl-expense-note').trim(),category=value('dl-expense-cat');
     if(!meta?.expenseId||!amount||!/^\d+(?:\.\d{1,2})?$/.test(raw)||!reason||reason.length>160||!expenseCategories.some(([id])=>id===category))return toast('Ingresa un monto válido y el motivo del egreso.');
@@ -672,7 +703,7 @@ document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement
       const e={id:meta.expenseId,amount,reason,category,date:Date.now(),cashier:s.cashier};
       s.expenses=[...totals.list,e];record.expenses=s.expenses;
       if(!persistCash(latest))return;
-      closeDialog();render();if(meta.fromClose)closeShift(meta.note);
+      closeDialog();renderView();if(meta.fromClose)closeShift(meta.note);
       toast('Egreso registrado: '+price(amount));
     });
   }
@@ -691,7 +722,7 @@ document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement
       Object.assign(record,{closed:Date.now(),expected:t.expected,counted:count.total,countMode:count.mode,billCounts:count.bills||null,closeNote:note,expenseTotal:t.outgoing,expenses:t.list});
       latest.activeShift=false;latest.shift=null;
       if(!persistCash(latest))return;
-      closeDialog();render();toast('Caja cerrada.');
+      closeDialog();renderView();toast('Caja cerrada.');
     });
   }
   function payModal(){if(!state.activeShift)return toast('Abre caja primero');const os=scopeOrders(),units=unpaid(os),ready=units.filter(u=>u.ready),due=units.reduce((s,u)=>s+u.balance,0);if(!ready.length)return toast('Todavía no hay productos listos para cobrar');paymentRevision=quoteRevision();modal('Cobrar cuenta',`<p>${esc(paymentScope.table||paymentScope.order)} · Saldo ${price(due)}</p><label class="field">Tipo de cobro<select id="dl-pay-mode">${opt('full','Todos los productos listos','full')}${opt('individual','Individual por consumo','full')}${opt('equal','Dividir saldo listo en partes iguales','full')}</select></label><div id="dl-pay-items">${ready.map(u=>`<label class="dl-check"><input type="checkbox" data-unit="${esc(u.key)}" checked>${esc(u.name)} · ${price(u.balance)}</label>`).join('')}</div><div id="dl-equal-fields" hidden>${field('Número de personas pendientes','dl-people','2','number','min="1" max="50" step="1"')}</div><label class="field">Método<select id="dl-method">${['Efectivo','Tarjeta','Transferencia','Mixto'].map(m=>opt(m,m,'Efectivo')).join('')}</select></label><div id="dl-mixed" hidden>${field('Parte en efectivo (L)','dl-mix-cash','0','number','min="0" step=".01"')}<label class="field">Resto por<select id="dl-mix-other">${opt('Tarjeta','Tarjeta','Tarjeta')}${opt('Transferencia','Transferencia','Tarjeta')}</select></label></div><div id="dl-cash-fields">${field('Dinero recibido (L)','dl-received','','number','min="0" step=".01"')}<div class="filters">${[100,200,500,1000].map(n=>btn('L '+n,'dl-cash-short',`data-id="${n}"`,'btn btn-subtle')).join('')}${btn('Exacto','dl-cash-short','data-id="exact"','btn btn-subtle')}</div></div><div class="total"><span>A cobrar</span><span id="dl-pay-total">—</span></div><div class="status-row"><span>Cambio</span><b id="dl-change">—</b></div>${btn('Confirmar pago e imprimir','dl-confirm-payment','','btn btn-primary')}`);payUpdate();}
@@ -736,7 +767,7 @@ document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement
         state.sales.push(sale);
         try{syncTables();localStorage.setItem(STORE,JSON.stringify(state));}
         catch{state.sales.pop();syncTables();return toast('No se guardó el pago. No se imprimió recibo.');}
-        closeDialog();render();printReceipt(sale);
+        closeDialog();renderView();printReceipt(sale);
       });
     }catch{toast('No se pudo confirmar el cobro. Verifica el historial antes de intentar de nuevo.');}
     finally{paymentBusy=false;}
@@ -754,10 +785,10 @@ document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement
     if(rolePreview&&(action.startsWith('dl-fin-')||action==='navigate'&&t.dataset.to==='finance'))return toast('Contabilidad: solo administración en esta vista.');
     if(rolePreview&&['dl-save-profile','dl-save-staff','dl-save-product','dl-save-ingredient','dl-confirm-payment','dl-confirm-expense','dl-confirm-close'].includes(action))return toast('Vista de rol: sin operaciones administrativas');
     switch(action){
-      case 'navigate':if(rolePreview&&!rolePreview.includes(t.dataset.to))return;more=false;alertOpen=false;state.active=t.dataset.to;render();return;
-      case 'dl-more':more=!more;render();return;
-      case 'dl-fin-period':{const a=value('dl-fin-from'),b=value('dl-fin-to');if(a&&b&&a>b)return toast('La fecha Desde no puede ser posterior a Hasta.');finFrom=a;finTo=b;render();return;}
-      case 'dl-fin-all':finFrom='';finTo='';render();return;
+      case 'navigate':if(rolePreview&&!rolePreview.includes(t.dataset.to))return;more=false;alertOpen=false;state.active=t.dataset.to;renderView();return;
+      case 'dl-more':more=!more;renderView();return;
+      case 'dl-fin-period':{const a=value('dl-fin-from'),b=value('dl-fin-to');if(a&&b&&a>b)return toast('La fecha Desde no puede ser posterior a Hasta.');finFrom=a;finTo=b;renderView();return;}
+      case 'dl-fin-all':finFrom='';finTo='';renderView();return;
       case 'dl-fin-add':financeEntry();return;
       case 'dl-fin-class':financeClass(id);return;
       case 'dl-fin-pay':financePay(id);return;
@@ -765,13 +796,13 @@ document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement
       case 'dl-fin-class-save':financeSave('class');return;
       case 'dl-fin-pay-save':financeSave('pay');return;
       case 'dl-fin-export':financeExport();return;
-      case 'dl-bell':alertOpen=!alertOpen;render();return;
+      case 'dl-bell':alertOpen=!alertOpen;renderView();return;
       case 'dl-read':state.alerts.forEach(n=>n.read=true);render();return;
       case 'dl-open-notice':{const n=state.alerts.find(x=>x.id===id);if(n){n.read=true;state.active=n.type==='new'?'kitchen':'orders';alertOpen=false;render();}return;}
       case 'dl-close':closeDialog();return;
       case 'dl-shift':state.activeShift?closeShift():openShift();return;
       case 'shift':state.activeShift?closeShift():openShift();return;
-      case 'dl-confirm-open':{const opening=asCents(value('dl-opening')),cashier=value('dl-cashier').trim();if(state.activeShift||opening===null||!cashier)return toast('Completa responsable y fondo válido');state.shift={id:uid(),cashier,opening,opened:Date.now(),note:value('dl-shift-note')};state.shifts.push({...state.shift});state.activeShift=true;state.opening=opening;closeDialog();render();return;}
+      case 'dl-confirm-open':submitOpen();return;
       case 'dl-expense':openExpense(t.dataset.from==='close');return;
       case 'dl-return-close':closeShift(dialog?.dlCash?.note||'');return;
       case 'dl-confirm-expense':submitExpense();return;
@@ -789,7 +820,7 @@ document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement
       case 'dl-cash-short':{const p=paymentPlan();const input=document.getElementById('dl-received');if(input)input.value=id==='exact'?((p?.cash||0)/100).toFixed(2):id;payUpdate();return;}
       case 'dl-confirm-payment':void confirmPayment();return;
       case 'dl-print':{const s=state.sales.find(x=>x.id===id);if(s)printReceipt(s);return;}
-      case 'dl-inventory':inventoryFilter=id||'all';state.active='inventory';render();return;
+      case 'dl-inventory':inventoryFilter=id||'all';state.active='inventory';renderView();return;
       case 'dl-ingredient':editIngredient(id);return;
       case 'dl-save-ingredient':{const name=value('dl-ing-name').trim(),min=number(value('dl-ing-min'));if(!name||min===null)return toast('Nombre y mínimo válidos requeridos');const i=ingredient(id);if(i){i.name=name;i.min=min;}else state.ingredients.push({id:uid(),name,unit:value('dl-ing-unit'),min,lots:[],deficit:0});closeDialog();render();return;}
       case 'dl-entry':{const i=ingredient(id);if(!i)return;modal('Entrada · '+i.name,`${field('Cantidad ('+i.unit+')','dl-entry-qty','','number','min=".001" step=".001"')}${field('Vencimiento opcional','dl-entry-exp','','date')}${field('Costo total (L)','dl-entry-cost','0','number','min="0" step=".01"')}${btn('Registrar entrada','dl-save-entry',`data-id="${esc(id)}"`,'btn btn-primary')}`);return;}
@@ -828,6 +859,24 @@ document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement
 })();
 
   </script>
-<script>(()=>{let checking=false;const check=async()=>{if(checking||document.visibilityState==='hidden')return;checking=true;try{const r=await fetch('/acceso/estado',{cache:'no-store',credentials:'same-origin'});if(r.status===401)location.replace('/');}catch{}finally{checking=false;}};window.addEventListener('pageshow',e=>{if(e.persisted)check()});document.addEventListener('visibilitychange',check);setInterval(check,150000);})();</script>
+<script>
+(()=>{
+  let checking=false,lastVerified=0;
+  const check=async(force=false)=>{
+    if(checking||document.visibilityState==='hidden'||navigator.onLine===false||(!force&&Date.now()-lastVerified<30000))return;
+    checking=true;
+    const abort=new AbortController(),timeout=setTimeout(()=>abort.abort(),8000);
+    try{
+      const r=await fetch('/acceso/estado',{cache:'no-store',credentials:'same-origin',signal:abort.signal});
+      if(r.status===401)location.replace('/');
+      else if(r.status===204)lastVerified=Date.now();
+    }catch{}finally{clearTimeout(timeout);checking=false;}
+  };
+  window.addEventListener('pageshow',e=>{if(e.persisted)void check(true);});
+  window.addEventListener('online',()=>void check(true));
+  document.addEventListener('visibilitychange',()=>void check());
+  setInterval(()=>void check(),150000);
+})();
+</script>
 </body>
 </html>
