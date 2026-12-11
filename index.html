@@ -72,6 +72,10 @@
 /* Ventanas de vidrio: el panel se mantiene legible y no desplaza el fondo. */
 html.dl-modal-open{overflow:hidden;overscroll-behavior:none}
 html.dl-modal-open .dock{visibility:hidden;pointer-events:none}
+#dl-bills-count{min-width:0;margin:14px 0;padding:11px;border:1px solid #8394ae75;border-radius:10px}
+.dl-bill-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+.dl-bill-grid input{width:100%;min-width:0} .dl-expense-list{padding-left:18px}.dl-expense-list li{margin-bottom:8px;overflow-wrap:anywhere}
+@media(max-width:420px){.dl-bill-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 dialog.dl-dialog{padding:0;width:min(660px,calc(100vw - 24px));max-height:min(84dvh,780px);overflow:auto;overscroll-behavior:contain;border-radius:23px;color:#fff1e5;background:#1b2434;border:1px solid #b9c9e47a;box-shadow:0 28px 90px #030814dd,inset 0 1px 0 #ffffff52;scrollbar-gutter:stable}
 dialog.dl-dialog::backdrop{background:#060b15ad}
 @supports (backdrop-filter:blur(12px)){dialog.dl-dialog{background:linear-gradient(145deg,#354665db,#141c2bf5 60%,#222739f5);backdrop-filter:blur(22px) saturate(155%)}dialog.dl-dialog::backdrop{backdrop-filter:blur(4px)}}
@@ -414,7 +418,7 @@ document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement
   function posView(){
     const products=state.products.filter(p=>!p.paused&&(state.selectedCategory==='Todos'||p.category===state.selectedCategory));
     const cart=state.cart;
-    return head('Caja (POS)',state.activeShift?'Turno abierto · '+esc(state.shift?.cashier||'Demo'):'Abre caja antes de registrar pedidos.',btn(state.activeShift?'Cerrar caja':'Abrir caja','dl-shift','','btn btn-primary'))+`<div class="split split-wide"><section class="card"><h2 class="card-title">Catálogo</h2><div class="filters">${['Todos','Comidas','Bebidas','Extras','Combos'].map(c=>btn(c,'category',`data-category="${c}"`,'filter '+(state.selectedCategory===c?'selected':''))).join('')}</div><div class="products">${products.map(p=>`<button class="product" data-action="add-item" data-id="${esc(p.id)}" ${state.activeShift?'':'disabled'}><span class="emoji">${esc(p.icon||'🍽')}</span><b>${esc(p.name)}</b><span class="value-row"><span class="price">${price(p.price)}</span><span class="pill ${p.recipe?.some(x=>!ingredient(x.id)||available(ingredient(x.id))<x.qty)?'orange':''}">+</span></span></button>`).join('')}</div></section><section class="card"><h2 class="card-title">Pedido actual</h2><div class="fields"><label class="field">Destino<select id="pos-dest">${opt('table','Mesa',state.posDest)}${opt('takeaway','Para llevar',state.posDest)}</select></label><label class="field">Mesa<select id="pos-table" ${state.posDest==='takeaway'?'disabled':''}>${state.tables.map(t=>opt(t.id,t.id+' · '+t.status,state.selectedTable)).join('')}</select></label></div><div class="divider"></div>${cart.map(i=>`<div class="cashitem"><div><b>${esc(i.name)}</b><div class="muted tiny">${price(i.price)} c/u</div></div><div class="qty">${btn('−','change-qty',`data-id="${esc(i.id)}" data-delta="-1"`)}<b>${i.qty}</b>${btn('+','change-qty',`data-id="${esc(i.id)}" data-delta="1"`)}</div><b>${price(i.qty*i.price)}</b></div>`).join('')||'<p class="muted">Agrega productos para comenzar.</p>'}<div class="total"><span>Total del pedido</span><span>${price(total(cart))}</span></div>${btn('Registrar pedido y enviar a cocina','checkout',!state.activeShift||!cart.length?'disabled':'','btn btn-primary')}<p class="muted tiny">El ingreso se registra solamente al cobrar una comida lista.</p></section></div><section class="card" style="margin-top:16px"><h2 class="card-title">Cuentas pendientes de cobro</h2>${state.tables.filter(t=>balance(tableOrders(t.id))>0).map(t=>`<div class="status-row"><span>${esc(t.id)} · ${price(balance(tableOrders(t.id)))}</span>${btn('Cobrar','dl-pay-table',`data-id="${esc(t.id)}" ${!state.activeShift||!unpaid(tableOrders(t.id)).some(u=>u.ready)?'disabled':''}`,'btn btn-subtle')}</div>`).join('')}${state.orders.filter(o=>!o.table&&o.status!=='cancelled'&&balance([o])>0).map(o=>`<div class="status-row"><span>${esc(o.id)} · Para llevar · ${price(balance([o]))}</span>${btn('Cobrar','dl-pay-order',`data-id="${esc(o.id)}" ${!state.activeShift||!unpaid([o]).some(u=>u.ready)?'disabled':''}`,'btn btn-subtle')}</div>`).join('')}</section><section class="card" style="margin-top:16px"><h2 class="card-title">Últimos cobros</h2>${state.sales.slice(-8).reverse().map(s=>`<div class="status-row"><span>${esc(s.id)} · ${price(s.amount)}</span>${btn('Reimprimir','dl-print',`data-id="${esc(s.id)}"`,'btn btn-subtle')}</div>`).join('')||'<p class="muted">Sin pagos confirmados.</p>'}</section>`;
+    return head('Caja (POS)',state.activeShift?'Turno abierto · '+esc(state.shift?.cashier||'Demo'):'Abre caja antes de registrar pedidos.',(state.activeShift?btn('Registrar egreso','dl-expense','','btn btn-subtle'):'')+btn(state.activeShift?'Cerrar caja':'Abrir caja','dl-shift','','btn btn-primary'))+`<div class="split split-wide"><section class="card"><h2 class="card-title">Catálogo</h2><div class="filters">${['Todos','Comidas','Bebidas','Extras','Combos'].map(c=>btn(c,'category',`data-category="${c}"`,'filter '+(state.selectedCategory===c?'selected':''))).join('')}</div><div class="products">${products.map(p=>`<button class="product" data-action="add-item" data-id="${esc(p.id)}" ${state.activeShift?'':'disabled'}><span class="emoji">${esc(p.icon||'🍽')}</span><b>${esc(p.name)}</b><span class="value-row"><span class="price">${price(p.price)}</span><span class="pill ${p.recipe?.some(x=>!ingredient(x.id)||available(ingredient(x.id))<x.qty)?'orange':''}">+</span></span></button>`).join('')}</div></section><section class="card"><h2 class="card-title">Pedido actual</h2><div class="fields"><label class="field">Destino<select id="pos-dest">${opt('table','Mesa',state.posDest)}${opt('takeaway','Para llevar',state.posDest)}</select></label><label class="field">Mesa<select id="pos-table" ${state.posDest==='takeaway'?'disabled':''}>${state.tables.map(t=>opt(t.id,t.id+' · '+t.status,state.selectedTable)).join('')}</select></label></div><div class="divider"></div>${cart.map(i=>`<div class="cashitem"><div><b>${esc(i.name)}</b><div class="muted tiny">${price(i.price)} c/u</div></div><div class="qty">${btn('−','change-qty',`data-id="${esc(i.id)}" data-delta="-1"`)}<b>${i.qty}</b>${btn('+','change-qty',`data-id="${esc(i.id)}" data-delta="1"`)}</div><b>${price(i.qty*i.price)}</b></div>`).join('')||'<p class="muted">Agrega productos para comenzar.</p>'}<div class="total"><span>Total del pedido</span><span>${price(total(cart))}</span></div>${btn('Registrar pedido y enviar a cocina','checkout',!state.activeShift||!cart.length?'disabled':'','btn btn-primary')}<p class="muted tiny">El ingreso se registra solamente al cobrar una comida lista.</p></section></div><section class="card" style="margin-top:16px"><h2 class="card-title">Cuentas pendientes de cobro</h2>${state.tables.filter(t=>balance(tableOrders(t.id))>0).map(t=>`<div class="status-row"><span>${esc(t.id)} · ${price(balance(tableOrders(t.id)))}</span>${btn('Cobrar','dl-pay-table',`data-id="${esc(t.id)}" ${!state.activeShift||!unpaid(tableOrders(t.id)).some(u=>u.ready)?'disabled':''}`,'btn btn-subtle')}</div>`).join('')}${state.orders.filter(o=>!o.table&&o.status!=='cancelled'&&balance([o])>0).map(o=>`<div class="status-row"><span>${esc(o.id)} · Para llevar · ${price(balance([o]))}</span>${btn('Cobrar','dl-pay-order',`data-id="${esc(o.id)}" ${!state.activeShift||!unpaid([o]).some(u=>u.ready)?'disabled':''}`,'btn btn-subtle')}</div>`).join('')}</section><section class="card" style="margin-top:16px"><h2 class="card-title">Últimos cobros</h2>${state.sales.slice(-8).reverse().map(s=>`<div class="status-row"><span>${esc(s.id)} · ${price(s.amount)}</span>${btn('Reimprimir','dl-print',`data-id="${esc(s.id)}"`,'btn btn-subtle')}</div>`).join('')||'<p class="muted">Sin pagos confirmados.</p>'}</section>`+shiftCashCard();
   }
   function tableView(){
     const t=state.tables.find(x=>x.id===state.selectedTable)||state.tables[0],os=tableOrders(t.id),pending=unpaid(os),n=pending.reduce((a,u)=>a+u.balance,0);
@@ -463,7 +467,117 @@ document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement
   function renderDock(){const d=state.dockPrefs,allowed=m=>!rolePreview||rolePreview.includes(m[0]);const pinned=d.ids.map(id=>modes.find(m=>m[0]===id)).filter(m=>m&&allowed(m));const extra=modes.filter(m=>!d.ids.includes(m[0])&&allowed(m));dock.dataset.width=dockWidth(d);dock.classList.toggle('dl-floating',d.mode==='floating');dock.classList.toggle('dl-hidden',d.mode==='hidden');dock.classList.toggle('dl-icons',!d.labels);const nav=([id,ico,label])=>`<button data-action="navigate" data-to="${id}" class="dock-btn ${state.active===id?'active':''}" title="${esc(label)}" aria-current="${state.active===id?'page':'false'}"><span class="dock-icon">${ico}</span><span>${esc(label)}</span></button>`;dock.innerHTML='<div class="dock-track">'+pinned.map(nav).join('')+`<button class="dock-btn" data-action="dl-more" title="Más opciones" aria-expanded="${more}"><span class="dock-icon">⋯</span><span>Más opciones</span></button></div>${more?`<div class="dl-more">${extra.map(nav).join('')||'<span class="muted small">No hay más módulos</span>'}</div>`:''}`;}
   render=function(){init();syncTables();const v=state.active;if(rolePreview&&!rolePreview.includes(v)){state.active=rolePreview[0]||'home';}if(state.active==='catalog'){save();el.innerHTML=catalogView();}else oldRender();renderDock();updateRestaurantBrand();const sync=document.getElementById('sync-status');if(sync)sync.textContent='Demo · Datos locales';const top=document.querySelector('.top-actions');if(top){const old=top.querySelector('.dl-notify');old?.remove();const box=document.createElement('div');box.className='dl-notify';box.innerHTML=`${rolePreview?btn('Salir de vista de rol','dl-role-exit','','btn btn-subtle'):''}<button class="btn btn-subtle" aria-label="Notificaciones" data-action="dl-bell">🔔 ${state.alerts.filter(n=>!n.read).length||''}</button>${alertOpen?`<div class="dl-alert-list"><h3>Notificaciones</h3>${state.alerts.slice(0,12).map(n=>`<button class="dl-alert" data-action="dl-open-notice" data-id="${esc(n.id)}"><b>${esc(n.text)}</b><small>${shortDate(n.date)}</small></button>`).join('')||'<p>Sin avisos.</p>'}${btn('Marcar como leídas','dl-read','','btn btn-subtle')}</div>`:''}`;top.prepend(box);}};
   function openShift(){modal('Apertura de caja',`<p class="muted">Registra el fondo inicial antes de tomar pedidos.</p>${field('Responsable','dl-cashier','Administrador demo')}${field('Fondo inicial (L)','dl-opening','0','number','min="0" step=".01"')}${field('Observaciones','dl-shift-note','')}${btn('Confirmar apertura','dl-confirm-open','','btn btn-primary')}`);}
-  function closeShift(){const s=state.shift;const cash=state.sales.filter(x=>x.shift===s.id).reduce((sum,x)=>sum+(x.methods||[]).filter(m=>m.name==='Efectivo').reduce((a,m)=>a+m.amount,0),0);const expected=s.opening+cash;modal('Cierre y arqueo',`<p>Fondo inicial: ${price(s.opening)} · Efectivo cobrado: ${price(cash)}</p><div class="total"><span>Efectivo esperado</span><span>${price(expected)}</span></div>${field('Efectivo contado (L)','dl-counted','','number','min="0" step=".01"')}${field('Observaciones','dl-shift-note','')}${btn('Confirmar cierre','dl-confirm-close',`data-expected="${expected}"`,'btn btn-primary')}`);}
+  let cashBusy=false;
+  const expenseCategories=[['compra','Compra'],['pago','Pago'],['otro','Otro egreso']];
+  const categoryName=id=>expenseCategories.find(([k])=>k===id)?.[1]||'Otro egreso';
+  function cashTotals(s,data=state){
+    const receipts=data.sales.filter(x=>x.shift===s.id);
+    const cash=receipts.reduce((sum,x)=>sum+(x.methods||[]).filter(m=>m.name==='Efectivo').reduce((a,m)=>a+m.amount,0),0);
+    const list=Array.isArray(s.expenses)?s.expenses:[];
+    const outgoing=list.reduce((sum,e)=>sum+e.amount,0);
+    return {cash,list,outgoing,expected:s.opening+cash-outgoing,revision:JSON.stringify([s.id,s.opening,cash,receipts.map(x=>x.id),list.map(e=>[e.id,e.amount])])};
+  }
+  function expenseList(list){
+    return list.length?`<ul class="dl-expense-list">${list.map(e=>`<li><b>${esc(categoryName(e.category))} · ${price(e.amount)}</b><br><span>${esc(e.reason)}</span><br><small>${esc(e.cashier)} · ${esc(shortDate(e.date))}</small></li>`).join('')}</ul>`:'<p class="muted small">No hay egresos registrados.</p>';
+  }
+  function shiftCashCard(){
+    const open=state.activeShift&&state.shift;
+    const s=open||[...state.shifts].reverse().find(x=>x.closed);
+    if(!s)return '';
+    const totals=cashTotals(s);
+    return `<details class="card" style="margin-top:16px"><summary><b>${open?'Egresos del turno':'Egresos del último cierre'}</b> · ${price(totals.outgoing)}</summary>${expenseList(totals.list)}${open?'':`<p>Efectivo esperado: ${price(s.expected)} · Contado: ${price(s.counted)}</p>`}</details>`;
+  }
+  const hnBills=[1,2,5,10,20,50,100,200,500];
+  function countForm(){
+    return `<label class="field">Forma de contar<select id="dl-count-mode"><option value="total">Ingresar total</option><option value="bills">Contar por billetes (Honduras)</option></select></label><div id="dl-total-count">${field('Efectivo contado (L)','dl-counted','','number','min="0" step=".01"')}</div><fieldset id="dl-bills-count" hidden><legend>Cantidad por denominación</legend><p class="muted small">Escribí cuántos billetes hay de cada denominación. Si no hay efectivo, ingresá 0 en cualquiera.</p><div class="fields dl-bill-grid">${hnBills.map(n=>field('Billetes de L'+n,'dl-bill-'+n,'','number','min="0" max="100000" step="1" inputmode="numeric"')).join('')}</div><div class="total"><span>Total contado</span><output id="dl-bills-sum" aria-live="polite">—</output></div></fieldset>`;
+  }
+  function countedCash(){
+    if(value('dl-count-mode')!=='bills'){
+      const raw=value('dl-counted');
+      const total=/^\d+(?:\.\d{1,2})?$/.test(raw)?asCents(raw):null;
+      return total===null?null:{mode:'total',total};
+    }
+    const raw=hnBills.map(n=>value('dl-bill-'+n));
+    if(raw.every(x=>!x)||raw.some(x=>x!==''&&(!/^\d+$/.test(x)||Number(x)>100000)))return null;
+    const bills=Object.fromEntries(hnBills.map((n,i)=>[n,Number(raw[i])||0]));
+    const total=hnBills.reduce((sum,n)=>sum+bills[n]*n*100,0);
+    return total>10000000000?null:{mode:'bills',total,bills};
+  }
+  function updateCount(){
+    const bills=document.getElementById('dl-bills-count'),total=document.getElementById('dl-total-count');
+    if(!bills||!total)return;
+    bills.hidden=value('dl-count-mode')!=='bills';total.hidden=!bills.hidden;
+    const c=countedCash();
+    document.getElementById('dl-bills-sum').textContent=!bills.hidden&&c?price(c.total):'—';
+  }
+  function closeShift(note=''){
+    const s=state.activeShift&&state.shift;
+    if(!s)return toast('Abre caja primero.');
+    const t=cashTotals(s);
+    modal('Cierre y arqueo',`<p>Fondo inicial: ${price(s.opening)} · Cobros en efectivo: ${price(t.cash)}</p><details><summary><b>Total de egresos:</b> <span id="dl-shift-out">${price(t.outgoing)}</span></summary>${expenseList(t.list)}</details><div class="total"><span>Efectivo esperado</span><span id="dl-shift-expected">${price(t.expected)}</span></div>${btn('Agregar egreso antes de cerrar','dl-expense','data-from="close"','btn btn-subtle')}${countForm()}${field('Observaciones','dl-shift-note',note)}${btn('Confirmar cierre','dl-confirm-close','','btn btn-primary')}`);
+    dialog.dlCash={shiftId:s.id,revision:t.revision};
+  }
+  function openExpense(fromClose){
+    const s=state.activeShift&&state.shift;
+    if(!s)return toast('Abre caja primero.');
+    const note=fromClose?value('dl-shift-note'):'';
+    modal('Registrar egreso',`<p>Usá esta opción solo para dinero que sale físicamente de caja.</p><p>Disponible según caja: <b>${price(cashTotals(s).expected)}</b></p><label class="field">Tipo de egreso<select id="dl-expense-cat">${expenseCategories.map(([id,t])=>opt(id,t,'otro')).join('')}</select></label>${field('Monto (L)','dl-expense-amount','','number','min="0.01" step=".01"')}${field('Motivo','dl-expense-note','','text','maxlength="160"')}${btn('Guardar egreso','dl-confirm-expense','','btn btn-primary')}${fromClose?btn('Volver al cierre','dl-return-close','','btn btn-subtle'):''}`);
+    dialog.dlCash={shiftId:s.id,expenseId:uid(),fromClose,note};
+  }
+  async function commitCashChange(expectedDialog,action){
+    if(cashBusy||!expectedDialog)return;
+    if(!navigator.locks?.request)return toast('Este navegador no permite guardar cambios de caja con seguridad.');
+    cashBusy=true;
+    try{
+      await navigator.locks.request(STORE+':payment',()=>{
+        if(dialog!==expectedDialog)return;
+        let latest;
+        try{latest=JSON.parse(localStorage.getItem(STORE)||'null');}catch{}
+        if(!latest?.localV2)return toast('No se pudo verificar el turno. No se guardaron cambios.');
+        action(latest);
+      });
+    }catch{toast('No se pudieron guardar los cambios de caja.');}
+    finally{cashBusy=false;}
+  }
+  function persistCash(latest){
+    try{localStorage.setItem(STORE,JSON.stringify(latest));}
+    catch{toast('No se pudieron guardar los cambios. La caja quedó como estaba.');return false;}
+    applySharedState(latest);return true;
+  }
+  function submitExpense(){
+    const current=dialog,meta=current?.dlCash,raw=value('dl-expense-amount'),amount=asCents(raw),reason=value('dl-expense-note').trim(),category=value('dl-expense-cat');
+    if(!meta?.expenseId||!amount||!/^\d+(?:\.\d{1,2})?$/.test(raw)||!reason||reason.length>160||!expenseCategories.some(([id])=>id===category))return toast('Ingresa un monto válido y el motivo del egreso.');
+    void commitCashChange(current,latest=>{
+      const s=latest.activeShift&&latest.shift, record=latest.shifts.find(x=>x.id===meta.shiftId);
+      if(!s||s.id!==meta.shiftId||!record||record.closed)return toast('El turno cambió o ya cerró. No se registró el egreso.');
+      const totals=cashTotals(s,latest);
+      if(totals.list.some(x=>x.id===meta.expenseId))return;
+      if(amount>totals.expected)return toast('El egreso supera el efectivo disponible: '+price(totals.expected));
+      const e={id:meta.expenseId,amount,reason,category,date:Date.now(),cashier:s.cashier};
+      s.expenses=[...totals.list,e];record.expenses=s.expenses;
+      if(!persistCash(latest))return;
+      closeDialog();render();if(meta.fromClose)closeShift(meta.note);
+      toast('Egreso registrado: '+price(amount));
+    });
+  }
+  function submitClose(){
+    const current=dialog,meta=current?.dlCash,count=countedCash(),note=value('dl-shift-note');
+    if(!meta?.revision||!count)return toast('Ingresa el total contado o cantidades enteras de billetes.');
+    void commitCashChange(current,latest=>{
+      const s=latest.activeShift&&latest.shift,record=latest.shifts.find(x=>x.id===meta.shiftId);
+      if(!s||s.id!==meta.shiftId||!record||record.closed)return toast('El turno cambió o ya cerró.');
+      const t=cashTotals(s,latest);
+      if(t.revision!==meta.revision){
+        applySharedState(latest);closeShift(note);
+        const info=document.createElement('p');info.setAttribute('role','alert');info.textContent='La caja cambió en otra pestaña. Revisa el efectivo esperado y vuelve a ingresarlo.';
+        dialog?.querySelector('.dl-dialog-content')?.prepend(info);toast(info.textContent);return;
+      }
+      Object.assign(record,{closed:Date.now(),expected:t.expected,counted:count.total,countMode:count.mode,billCounts:count.bills||null,closeNote:note,expenseTotal:t.outgoing,expenses:t.list});
+      latest.activeShift=false;latest.shift=null;
+      if(!persistCash(latest))return;
+      closeDialog();render();toast('Caja cerrada.');
+    });
+  }
   function payModal(){if(!state.activeShift)return toast('Abre caja primero');const os=scopeOrders(),units=unpaid(os),ready=units.filter(u=>u.ready),due=units.reduce((s,u)=>s+u.balance,0);if(!ready.length)return toast('Todavía no hay productos listos para cobrar');paymentRevision=quoteRevision();modal('Cobrar cuenta',`<p>${esc(paymentScope.table||paymentScope.order)} · Saldo ${price(due)}</p><label class="field">Tipo de cobro<select id="dl-pay-mode">${opt('full','Todos los productos listos','full')}${opt('individual','Individual por consumo','full')}${opt('equal','Dividir saldo listo en partes iguales','full')}</select></label><div id="dl-pay-items">${ready.map(u=>`<label class="dl-check"><input type="checkbox" data-unit="${esc(u.key)}" checked>${esc(u.name)} · ${price(u.balance)}</label>`).join('')}</div><div id="dl-equal-fields" hidden>${field('Número de personas pendientes','dl-people','2','number','min="1" max="50" step="1"')}</div><label class="field">Método<select id="dl-method">${['Efectivo','Tarjeta','Transferencia','Mixto'].map(m=>opt(m,m,'Efectivo')).join('')}</select></label><div id="dl-mixed" hidden>${field('Parte en efectivo (L)','dl-mix-cash','0','number','min="0" step=".01"')}<label class="field">Resto por<select id="dl-mix-other">${opt('Tarjeta','Tarjeta','Tarjeta')}${opt('Transferencia','Transferencia','Tarjeta')}</select></label></div><div id="dl-cash-fields">${field('Dinero recibido (L)','dl-received','','number','min="0" step=".01"')}<div class="filters">${[100,200,500,1000].map(n=>btn('L '+n,'dl-cash-short',`data-id="${n}"`,'btn btn-subtle')).join('')}${btn('Exacto','dl-cash-short','data-id="exact"','btn btn-subtle')}</div></div><div class="total"><span>A cobrar</span><span id="dl-pay-total">—</span></div><div class="status-row"><span>Cambio</span><b id="dl-change">—</b></div>${btn('Confirmar pago e imprimir','dl-confirm-payment','','btn btn-primary')}`);payUpdate();}
   function quoteRevision(){
     return JSON.stringify([!!state.activeShift,state.shift?.id??null,
@@ -521,7 +635,7 @@ document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement
   function editProduct(id){const p=state.products.find(x=>x.id===id);modal(p?'Editar producto':'Agregar producto',`${field('Nombre','dl-product-name',p?.name||'')}${field('Precio (L)','dl-product-price',p?(p.price/100).toFixed(2):'','number','min="0" step=".01"')}<label class="field">Categoría<select id="dl-product-category">${['Comidas','Bebidas','Extras','Combos'].map(x=>opt(x,x,p?.category||'Comidas')).join('')}</select></label><h3>Receta por porción</h3><div class="dl-recipe">${state.ingredients.map(i=>`<label class="field">${esc(i.name)} (${esc(i.unit)})<input class="input" type="number" min="0" step=".001" data-recipe-id="${esc(i.id)}" value="${p?.recipe?.find(x=>x.id===i.id)?.qty||0}"></label>`).join('')}</div>${btn('Guardar producto','dl-save-product',`data-id="${esc(id||'')}"`,'btn btn-primary')}`);}
   function editStaff(id){const u=state.staff.find(x=>x.id===id);modal('Perfil de empleado (demo)',`${field('Nombre','dl-staff-name',u?.name||'')}${field('Rol','dl-staff-role',u?.role||'Cocina')}<h3>Paneles visibles</h3>${modes.map(([k,ico,n])=>`<label class="dl-check"><input type="checkbox" data-panel-id="${k}" ${u?.panels?.includes(k)?'checked':''}>${esc(n)}</label>`).join('')}${btn('Guardar perfil','dl-save-staff',`data-id="${esc(id||'')}"`,'btn btn-primary')}<p class="muted tiny">Simulación local, no autorización real.</p>`);}
   act=function(action,t){const id=t.dataset.id;
-    if(rolePreview&&['dl-save-profile','dl-save-staff','dl-save-product','dl-save-ingredient','dl-confirm-payment'].includes(action))return toast('Vista de rol: sin operaciones administrativas');
+    if(rolePreview&&['dl-save-profile','dl-save-staff','dl-save-product','dl-save-ingredient','dl-confirm-payment','dl-confirm-expense','dl-confirm-close'].includes(action))return toast('Vista de rol: sin operaciones administrativas');
     switch(action){
       case 'navigate':if(rolePreview&&!rolePreview.includes(t.dataset.to))return;more=false;alertOpen=false;state.active=t.dataset.to;render();return;
       case 'dl-more':more=!more;render();return;
@@ -532,7 +646,10 @@ document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement
       case 'dl-shift':state.activeShift?closeShift():openShift();return;
       case 'shift':state.activeShift?closeShift():openShift();return;
       case 'dl-confirm-open':{const opening=asCents(value('dl-opening')),cashier=value('dl-cashier').trim();if(state.activeShift||opening===null||!cashier)return toast('Completa responsable y fondo válido');state.shift={id:uid(),cashier,opening,opened:Date.now(),note:value('dl-shift-note')};state.shifts.push({...state.shift});state.activeShift=true;state.opening=opening;closeDialog();render();return;}
-      case 'dl-confirm-close':{const counted=asCents(value('dl-counted'));if(!state.activeShift||counted===null)return toast('Ingresa el efectivo contado');const s=state.shifts.find(x=>x.id===state.shift.id);if(!s)return;const expected=s.opening+state.sales.filter(x=>x.shift===s.id).flatMap(x=>x.methods).filter(m=>m.name==='Efectivo').reduce((sum,m)=>sum+m.amount,0);Object.assign(s,{closed:Date.now(),expected,counted,closeNote:value('dl-shift-note')});state.activeShift=false;state.shift=null;closeDialog();render();return;}
+      case 'dl-expense':openExpense(t.dataset.from==='close');return;
+      case 'dl-return-close':closeShift(dialog?.dlCash?.note||'');return;
+      case 'dl-confirm-expense':submitExpense();return;
+      case 'dl-confirm-close':submitClose();return;
       case 'table-order':state.posDest='table';state.active='pos';render();return;
       case 'toggle-table':if(state.tables.find(x=>x.id===state.selectedTable)?.status==='occupied')return toast('La mesa conserva una cuenta pendiente');break;
       case 'remove-local-table':if(balance(tableOrders(state.selectedTable))>0)return toast('No se puede eliminar una mesa con saldo');break;
@@ -569,8 +686,8 @@ document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement
     }
     return oldAct(action,t);
   };
-  document.addEventListener('change',async e=>{const t=e.target;if(t.id==='dl-restaurant-logo'){const file=t.files?.[0];if(!file)return;if(!['image/png','image/jpeg','image/webp'].includes(file.type)||file.size>5*1024*1024)return toast('Logo PNG, JPG o WebP de hasta 5 MB');let url;try{url=URL.createObjectURL(file);const img=new Image();img.src=url;await img.decode();const scale=Math.min(1,320/img.naturalWidth,220/img.naturalHeight);const c=document.createElement('canvas');c.width=Math.max(1,Math.round(img.naturalWidth*scale));c.height=Math.max(1,Math.round(img.naturalHeight*scale));c.getContext('2d').drawImage(img,0,0,c.width,c.height);commitProfileLogo(c.toDataURL('image/png'));}catch{toast('No se pudo procesar el logo');}finally{if(url)URL.revokeObjectURL(url);}return;}if(t.id==='pos-dest'){state.posDest=t.value;render();}else if(t.id==='pos-table'){state.selectedTable=t.value;save();}else if(t.dataset.dockId){const a=state.dockPrefs.ids;if(t.checked&&!a.includes(t.dataset.dockId))a.push(t.dataset.dockId);else if(!t.checked)state.dockPrefs.ids=a.filter(x=>x!==t.dataset.dockId);render();}else if(t.id==='dl-dock-width'){const width=t.value;if(dockWidths.some(([id])=>id===width)){const prev=state.dockPrefs.width;state.dockPrefs.width=width;try{localStorage.setItem(STORE,JSON.stringify(state));renderDock();}catch{state.dockPrefs.width=prev;t.value=dockWidth(state.dockPrefs);toast('No se pudo guardar el largo de la barra.');}}}else if(t.id==='dl-dock-mode'){state.dockPrefs.mode=t.value;render();}else if(t.id==='dl-dock-labels'){state.dockPrefs.labels=t.checked;render();}else if(['dl-sound','dl-tone','dl-readyTone','dl-repeat','dl-volume'].includes(t.id)){const k={'dl-sound':'enabled','dl-tone':'tone','dl-readyTone':'readyTone','dl-repeat':'repeat','dl-volume':'volume'}[t.id];state.audio[k]=t.id==='dl-sound'?t.checked:['dl-repeat','dl-volume'].includes(t.id)?Number(t.value):t.value;save();}else if(t.id?.startsWith('dl-')||t.dataset.unit)payUpdate();});
-  document.addEventListener('input',e=>{if(e.target.id?.startsWith('dl-'))payUpdate();});
+  document.addEventListener('change',async e=>{const t=e.target;if(t.id==='dl-restaurant-logo'){const file=t.files?.[0];if(!file)return;if(!['image/png','image/jpeg','image/webp'].includes(file.type)||file.size>5*1024*1024)return toast('Logo PNG, JPG o WebP de hasta 5 MB');let url;try{url=URL.createObjectURL(file);const img=new Image();img.src=url;await img.decode();const scale=Math.min(1,320/img.naturalWidth,220/img.naturalHeight);const c=document.createElement('canvas');c.width=Math.max(1,Math.round(img.naturalWidth*scale));c.height=Math.max(1,Math.round(img.naturalHeight*scale));c.getContext('2d').drawImage(img,0,0,c.width,c.height);commitProfileLogo(c.toDataURL('image/png'));}catch{toast('No se pudo procesar el logo');}finally{if(url)URL.revokeObjectURL(url);}return;}if(t.id==='dl-count-mode'){updateCount();return;}if(t.id==='pos-dest'){state.posDest=t.value;render();}else if(t.id==='pos-table'){state.selectedTable=t.value;save();}else if(t.dataset.dockId){const a=state.dockPrefs.ids;if(t.checked&&!a.includes(t.dataset.dockId))a.push(t.dataset.dockId);else if(!t.checked)state.dockPrefs.ids=a.filter(x=>x!==t.dataset.dockId);render();}else if(t.id==='dl-dock-width'){const width=t.value;if(dockWidths.some(([id])=>id===width)){const prev=state.dockPrefs.width;state.dockPrefs.width=width;try{localStorage.setItem(STORE,JSON.stringify(state));renderDock();}catch{state.dockPrefs.width=prev;t.value=dockWidth(state.dockPrefs);toast('No se pudo guardar el largo de la barra.');}}}else if(t.id==='dl-dock-mode'){state.dockPrefs.mode=t.value;render();}else if(t.id==='dl-dock-labels'){state.dockPrefs.labels=t.checked;render();}else if(['dl-sound','dl-tone','dl-readyTone','dl-repeat','dl-volume'].includes(t.id)){const k={'dl-sound':'enabled','dl-tone':'tone','dl-readyTone':'readyTone','dl-repeat':'repeat','dl-volume':'volume'}[t.id];state.audio[k]=t.id==='dl-sound'?t.checked:['dl-repeat','dl-volume'].includes(t.id)?Number(t.value):t.value;save();}else if(t.id?.startsWith('dl-')||t.dataset.unit)payUpdate();});
+  document.addEventListener('input',e=>{if(e.target.id?.startsWith('dl-')){payUpdate();if(e.target.id==='dl-count-mode'||e.target.id.startsWith('dl-bill-'))updateCount();}});
   document.addEventListener('pointerdown',unlock,{once:true});
   document.addEventListener('dragstart',e=>{const t=e.target.closest('[data-drag-id]');if(t){dragId=t.dataset.dragId;e.dataTransfer?.setData('text/plain',dragId);}});
   document.addEventListener('dragover',e=>{if(dragId&&e.target.closest('[data-drag-id]'))e.preventDefault();});
