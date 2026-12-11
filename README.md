@@ -1,30 +1,6 @@
-# Dvolada Local — Demo visual v0.1
+# Dvolada Local · edición de demostración
 
-Demostración independiente del sistema presencial **Dvolada Local** de Nexora Systems.
+- [Demo protegida](https://dvolada-local-demo.dvoladanexora.workers.dev/): usa los datos de demostración almacenados en este navegador. El enlace estático de GitHub Pages remite a esta versión autenticada. Los datos guardados por un navegador no se copian al cambiar de dominio.
+- [Pruebas comerciales](https://dvolada-local-pruebas.dvoladanexora.workers.dev/): entorno independiente con cuentas individuales y base de datos de prueba. No usar datos o ventas reales.
 
-## Cómo verla
-Esta rama incluye un `index.html` autocontenido que se puede publicar con GitHub Pages.
-
-Para habilitar la URL pública:
-1. Abrir **Settings → Pages** del repositorio.
-2. En **Build and deployment**, elegir **Deploy from a branch**.
-3. Seleccionar **main** y **/(root)**.
-4. Presionar **Save** y consultar la dirección publicada en la misma página.
-
-La URL esperada es `https://dvoladanexora.github.io/Dvolada-Local/`, sujeta a la configuración de GitHub Pages.
-
-## Módulos de referencia
-- Inicio con navegación flotante.
-- Mesas, pedidos y cocina (KDS).
-- Caja (POS) con venta de ejemplo.
-- Inventario, reportes, personal y configuración.
-- Vista de futura vinculación Dvolada Plus.
-
-## Importante
-- **Demo, no producción:** los datos y operaciones son simulados, se almacenan en el navegador cuando está permitido.
-- No existen cobros reales, autenticación real ni conexión activa con Dvolada Online.
-- La integración con Dvolada Online requerirá API autenticada, licencia Plus válida, idempotencia, aislamiento entre negocios y pruebas en QA.
-- Este repositorio está separado de `dvoladanexora/DVolada-3.0.` y no modifica sus ramas ni su base de datos.
-
-## Próximo paso
-Desarrollar API/Worker y D1 propios para Local, módulos persistentes y conector Plus con pruebas aisladas.
+Para compilar la demo: `node build.mjs`. Los archivos de fuente no contienen credenciales. La página comercial tiene su propia rama y sus recursos de QA.
