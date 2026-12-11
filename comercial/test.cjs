@@ -7,7 +7,13 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
  const schema=fs.readFileSync(path.join(__dirname,'schema.sql'),'utf8').trim().split(/;\n(?=CREATE|PRAGMA|$)/).filter(Boolean);
  const ownerSecret='a3'.repeat(24),ownerHash=createHash('sha256').update(ownerSecret).digest('hex'),idA=randomUUID(),idB=randomUUID(),fixture=[['restaurante-a','Restaurante ficticio A',A,idA],['restaurante-b','Restaurante ficticio B',B,idB]];
  for(const [slug,label,db,owner] of fixture){
-  await db.batch(schema.map(s=>db.prepare(s)));
+  if(db===A){
+   await db.batch(schema.slice(0,-8).map(statement=>db.prepare(statement)));
+   for(const file of ['001-restaurant-tables.sql','002-table-reservations-and-layout.sql']){
+    const migration=fs.readFileSync(path.join(__dirname,'migrations',file),'utf8').trim().split(/;\n|;$/).filter(Boolean);
+    for(let run=0;run<2;run++)await db.batch(migration.map(statement=>db.prepare(statement)));
+   }
+  }else await db.batch(schema.map(s=>db.prepare(s)));
   await db.batch([
    db.prepare('INSERT INTO installation(singleton,slug,label) VALUES(1,?,?)').bind(slug,label),
    db.prepare("INSERT INTO employees(id,username,label,role,verifier,pending) VALUES(?,?,?,'admin',?,0)").bind(owner,'adminnex','Administración QA',ownerHash),
@@ -59,6 +65,39 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
   assert.equal((await base('team',undefined,cash)).status,403);
   assert.equal((await base('report',undefined,chef)).status,403);
   assert.equal((await base('catalog',undefined,chef)).status,403);
+  const table=randomUUID(),tableData={op:table,label:'Mesa 7',salon:'Salón A',seats:4,active:true};
+  assert.equal((await base('tables')).status,401);
+  assert.equal((await base('tables',undefined,chef)).status,403);
+  assert.equal((await base('tables',tableData,cash)).status,403);
+  assert.equal((await base('tables',tableData,admin)).status,200);
+  assert.equal((await base('tables',{...tableData,op:randomUUID()},admin)).status,409);
+  assert.equal((await (await base('tables',undefined,cash)).json())[0].occupied,0);
+  assert.deepEqual(await (await send(eB,'tables',undefined,adminB)).json(),[]);
+  const layout='table-layout', salon='Salón A', tablesOf=layout+'?salon='+encodeURIComponent(salon), booking='tables/'+table+'/reservations';
+  const png='iVBORw0KGgoAAAANSUhEUgAAAAwAAAAICAIAAABChommAAAAFUlEQVR4nGM89+gBAyHARFDFsFcEAPvUAqBt9cmUAAAAAElFTkSuQmCC';
+  const background={action:'background',salon,version:0,png};
+  assert.equal((await base(layout,background,cash)).status,403);
+  assert.equal((await base(layout,{...background,png:'R0lGODlh'},admin)).status,422);
+  assert.equal((await base(layout,background,admin)).status,200);
+  assert.equal((await base(layout,background,admin)).status,409);
+  const spot={action:'position',salon,table,x:30,y:40,version:0};
+  assert.equal((await base(layout,spot,admin)).status,200);
+  assert.equal((await base(layout,spot,admin)).status,409);
+  assert.equal((await base(tablesOf,undefined,chef)).status,403);
+  assert.equal((await (await base(tablesOf,undefined,cash)).json()).plan.png,png);
+  assert.equal((await (await send(eB,tablesOf,undefined,adminB)).json()).plan,null);
+  const now=Math.floor(Date.now()/1000), res={action:'book',label:'Grupo QA',starts:now+600,ends:now+4200,people:2};
+  assert.equal((await base(booking,{...res,op:randomUUID()},chef)).status,403);
+  assert.equal((await base(booking,{...res,op:randomUUID(),people:9},cash)).status,409);
+  const booked=await Promise.all([randomUUID(),randomUUID()].map(op=>base(booking,{...res,op},cash)));
+  assert.deepEqual(booked.map(x=>x.status).sort(),[201,409]);
+  const reservation=(await (await base(booking,undefined,cash)).json())[0];
+  assert.equal(reservation.label,'Grupo QA');
+  assert.deepEqual(await (await send(eB,booking,undefined,adminB)).json(),[]);
+  assert.equal((await base(booking,{op:reservation.id,action:'attended'},cash)).status,409);
+  assert.equal((await base(booking,{op:reservation.id,action:'cancelled'},cash)).status,200);
+  assert.deepEqual(await (await base(booking,undefined,cash)).json(),[]);
+
   const shift=randomUUID(),order=randomUUID();
   const opens=await Promise.all([shift,randomUUID()].map(op=>base('shift',{op,opening:10000},cash)));assert.deepEqual(opens.map(x=>x.status).sort(),[201,409]);
   const active=await (await base('shift',undefined,cash)).json();
@@ -67,11 +106,22 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
   assert.equal((await base('orders',{...cart,lines:[{product:'baleada',qty:1},{product:'no-existe',qty:2}]},cash)).status,409);
   assert.equal((await base('orders',{...cart,expected:15000},cash)).status,409);
   assert.deepEqual(await (await base('orders',undefined,chef)).json(),[]);
-  const attempts=await Promise.all([base('orders',cart,cash),base('orders',cart,cash)]);
+  const checkin={...res,starts:Math.floor(Date.now()/1000)-1,op:randomUUID()};
+  assert.equal((await base(booking,checkin,cash)).status,201);
+  assert.equal((await (await base('tables',undefined,cash)).json())[0].reserved,true);
+  assert.equal((await base('orders',{...cart,destination:'',table},cash)).status,409);
+  const tableCart={...cart,destination:'',table,acceptReserved:true};
+  assert.equal((await base('orders',{...tableCart,table:randomUUID()},cash)).status,409);
+  const attempts=await Promise.all([base('orders',tableCart,cash),base('orders',tableCart,cash)]);
+  assert.equal((await (await base('tables',undefined,cash)).json())[0].occupied,1);
+  assert.equal((await base(booking,{op:checkin.op,action:'attended'},cash)).status,200);
+  assert.equal((await base(booking,{...checkin,op:randomUUID()},cash)).status,409);
+  assert.equal((await base('tables',{...tableData,label:'Sin cambiar',active:false},admin)).status,409);
+  assert.equal((await A.prepare("SELECT count(*) AS n FROM audit WHERE kind='mesa.guardada'").first()).n,1);
   assert.deepEqual(attempts.map(x=>x.status).sort(),[200,201]);
   assert.equal((await base('orders',{...cart,destination:'Otra mesa'},cash)).status,409);
   const seen=await (await base('orders',undefined,chef)).json();
-  assert.equal(seen.length,1);assert.deepEqual(seen[0].lines,[{label:'Baleada ficticia',qty:1},{label:'Jugo ficticio',qty:2}]);
+  assert.equal(seen.length,1);assert.equal(seen[0].destination,'Mesa 7 · Salón A');assert.deepEqual(seen[0].lines,[{label:'Baleada ficticia',qty:1},{label:'Jugo ficticio',qty:2}]);
   assert.ok(!Object.hasOwn(seen[0],'total'));assert.ok(seen[0].lines.every(x=>!Object.hasOwn(x,'unit')));
   const cashCopy=(await (await base('orders',undefined,cash)).json())[0];
   assert.equal(cashCopy.total,12000);assert.equal(cashCopy.lines[1].unit,3000);
@@ -170,6 +220,15 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
   await form.getByLabel('Usuario',{exact:true}).fill('adminnex');await form.getByLabel('Contraseña').fill(ownerSecret);
   await form.getByRole('button',{name:'Iniciar sesión',exact:true}).click();
   await p.getByRole('heading',{name:'Restaurante ficticio A'}).waitFor();assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),390);
+  await p.getByRole('button',{name:'Mesas',exact:true}).click();
+  await p.getByRole('button',{name:'Ver croquis',exact:true}).click();
+  await p.getByLabel('Distancia izquierda (%)').fill('28');
+  await p.getByRole('button',{name:'Guardar ubicación'}).click();
+  await p.waitForFunction(()=>document.querySelector('.floor-pin')?.style.left==='28%');
+  await p.getByLabel('Subir imagen del croquis').setInputFiles({name:'plano-ficticio.png',mimeType:'image/png',buffer:Buffer.from(png,'base64')});
+  await p.getByRole('button',{name:'Guardar croquis',exact:true}).click();
+  await p.getByText('Croquis actualizado.',{exact:true}).waitFor().catch(async e=>{console.error(await p.locator('#notice').textContent());throw e;});
+  assert.equal(await p.locator('.floor-plan img').evaluate(img=>img.complete&&img.naturalWidth===12),true);
   await p.getByRole('button',{name:'Personal',exact:true}).click();
   await p.getByRole('heading',{name:'Crear empleado'}).waitFor();
   await p.getByLabel('Usuario nuevo').fill('turno.qa');await p.getByLabel('Nombre del empleado').fill('Turno ficticio');await p.getByLabel('Tipo de acceso').selectOption('activation');
@@ -196,6 +255,29 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
   await p.getByLabel('Motivo del egreso',{exact:true}).fill('Insumos QA');
   await p.getByRole('button',{name:'Registrar egreso',exact:true}).click();
   await p.getByText('Efectivo esperado: L 1500.00',{exact:true}).waitFor();
+  await p.getByRole('button',{name:'Mesas',exact:true}).click();
+  await p.getByRole('heading',{name:'Salón A',exact:true}).waitFor();
+  await p.getByText('Libre',{exact:true}).waitFor();
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),390);
+  await p.getByRole('button',{name:'Ver croquis',exact:true}).click();
+  await p.getByRole('heading',{name:'Croquis · Salón A',exact:true}).waitFor();
+  assert.equal(await p.locator('.floor-pin').evaluate(el=>el.style.left),'28%');
+  await p.getByRole('button',{name:'Ver reservas',exact:true}).click();
+  const reserv=p.getByRole('dialog',{name:'Reservas Mesa 7',exact:true});
+  await reserv.getByText('Sin reservas próximas.').waitFor();
+  const future=new Date(Date.now()+60*60*1000);future.setMinutes(future.getMinutes()-future.getTimezoneOffset());
+  await reserv.getByLabel('Fecha y hora',{exact:true}).fill(future.toISOString().slice(0,16));
+  await reserv.getByLabel('Nombre corto o referencia de reserva').fill('Reserva móvil');
+  await reserv.getByRole('button',{name:'Reservar mesa',exact:true}).click();
+  await reserv.getByText('Reserva móvil · 2 personas').waitFor();
+  await reserv.getByRole('button',{name:'Cancelar reserva',exact:true}).click();
+  await reserv.getByText('Sin reservas próximas.').waitFor();
+  await reserv.getByRole('button',{name:'Cerrar reservas',exact:true}).click();
+  assert.equal(await p.getByRole('button',{name:'Crear mesa'}).count(),0);
+  await p.getByRole('button',{name:'Tomar pedido'}).click();
+  await p.getByText('Mesa 7 · Salón A',{exact:true}).waitFor();
+  await p.getByRole('button',{name:'Quitar mesa',exact:true}).click();
+  assert.equal(await p.getByLabel('Destino').inputValue(),'Para llevar');
   await p.getByLabel('Producto',{exact:true}).selectOption('baleada');
   await p.getByRole('button',{name:'Agregar al pedido',exact:true}).click();
   await p.getByLabel('Producto',{exact:true}).selectOption('jugo');

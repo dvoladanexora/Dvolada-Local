@@ -46,13 +46,22 @@ const unauthorized=()=>bad(401,'Iniciá sesión para continuar.');
 const blocked=()=>bad(403,'Tu cuenta no tiene permiso para esta acción.');
 const collide=()=>bad(409,'La operación cambió o ya fue registrada. Actualizá antes de continuar.');
 const invalid=()=>bad(422,'Revisá los datos ingresados.');
-async function body(r){
+async function body(r,limit=4096){
  if(r.headers.get('Content-Type')!=='application/json'||!r.body)return null;
- const len=r.headers.get('content-length');if(len&&Number(len)>4096)return null;
+ const len=r.headers.get('content-length');if(len&&Number(len)>limit)return null;
  const stream=r.body.getReader(),read=new TextDecoder();let n=0,s='';
- for(;;){const x=await stream.read();if(x.done)break;n+=x.value.length;if(n>4096){await stream.cancel();return null;}s+=read.decode(x.value,{stream:true});}
+ for(;;){const x=await stream.read();if(x.done)break;n+=x.value.length;if(n>limit){await stream.cancel();return null;}s+=read.decode(x.value,{stream:true});}
  try{const x=JSON.parse(s+read.decode());return x&&typeof x==='object'&&!Array.isArray(x)?x:null;}catch{return null;}
 }
+const validPlanPng=(png)=>{
+ if(typeof png!=='string'||png.length>160000||png.length<48||png.length%4||!/^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(png))return false;
+ try{
+  const bytes=atob(png.slice(0,32));
+  if(bytes.slice(8,16)!=='\x00\x00\x00\x0dIHDR')return false;
+  const uint=offset=>{let n=0;for(let i=offset;i<offset+4;i++)n=n*256+bytes.charCodeAt(i);return n;};
+  const w=uint(16),h=uint(20);return w>=1&&h>=1&&w<=1800&&h<=1200;
+ }catch{return false;}
+};
 const changes=x=>x.meta.changes;
 const invalidCode=(supplied,stored)=>{let d=supplied.length^stored.length;for(let i=0;i<supplied.length;i++)d|=supplied.charCodeAt(i)^(stored.charCodeAt(i)||0);return d!==0;};
 const stamp=()=>Math.floor(Date.now()/1000);
@@ -173,6 +182,114 @@ export function buildCommercial(html,renderThermal=null){
     sql("INSERT INTO audit(at,actor,kind,subject) VALUES(?,?,'cuenta.reactivada',?)",now,actor.id,emp)
    ]);return data({username:person.username,activation,expires:expiry});
   }
+  if(p==='/api/tables'){
+   if(!allow(actor,'admin','caja'))return blocked();
+   if(r.method==='GET'){
+    const live=(await db.batch([
+     sql('SELECT id,label,salon,seats,active FROM restaurant_tables WHERE active=1 OR ?=1 ORDER BY salon,label LIMIT 100',actor.role==='admin'?1:0),
+     sql(`SELECT t.table_id, COUNT(*) AS occupied FROM orders o JOIN order_tables t ON t.order_id=o.id
+      WHERE o.shift=(SELECT id FROM shifts WHERE closed IS NULL) AND o.status IN ('pendiente','preparando','listo') GROUP BY t.table_id`),
+     sql("SELECT table_id FROM table_reservations WHERE state='pending' AND starts>? AND starts<=? AND ends>?",now-28800,now,now)
+    ]));
+    const count=new Map(live[1].results.map(x=>[x.table_id,x.occupied]));
+    const reserved=new Set(live[2].results.map(x=>x.table_id));
+    return data(live[0].results.map(x=>({...x,occupied:count.get(x.id)||0,reserved:reserved.has(x.id)})));
+   }
+   if(!allow(actor,'admin')||r.method!=='POST')return blocked();
+   const d=await body(r),label=parse(d?.label,35),salon=parse(d?.salon,20);
+   if(!requested(d)||!safe(label,35)||!safe(salon,20)||!Number.isInteger(d.seats)||d.seats<1||d.seats>16||typeof d.active!=='boolean')return invalid();
+   const results=await db.batch([
+    sql(`INSERT OR IGNORE INTO restaurant_tables(id,label,salon,seats,active)
+     SELECT ?,?,?,?,? WHERE (SELECT COUNT(*) FROM restaurant_tables)<100 OR EXISTS(SELECT 1 FROM restaurant_tables WHERE id=?)
+     ON CONFLICT(id) DO UPDATE SET label=excluded.label,salon=excluded.salon,seats=excluded.seats,active=excluded.active
+     WHERE NOT EXISTS(SELECT 1 FROM orders o JOIN order_tables t ON t.order_id=o.id
+       WHERE t.table_id=excluded.id AND o.shift=(SELECT id FROM shifts WHERE closed IS NULL) AND o.status IN ('pendiente','preparando','listo'))
+     AND NOT EXISTS(SELECT 1 FROM table_reservations WHERE table_id=excluded.id AND state='pending' AND starts>? AND ends>?)`,
+     d.op,label,salon,d.seats,d.active?1:0,d.op,now-28800,now),
+    sql("INSERT INTO audit(at,actor,kind,subject) SELECT ?,?,'mesa.guardada',? WHERE changes()>0",now,actor.id,d.op)
+   ]);
+   return changes(results[0])?data({ok:true}):bad(409,'El nombre ya existe en el salón, la mesa tiene pedidos abiertos o reservas vigentes, o llegaste al máximo de 100.');
+  }
+  const tableSchedule=p.match(/^\/api\/tables\/([0-9a-f-]{36})\/reservations$/);
+  if(tableSchedule){
+   if(!allow(actor,'admin','caja'))return blocked();
+   const tid=tableSchedule[1],transition=r.method==='POST'?(await body(r)):null;
+   if(r.method==='GET'){
+    const start=now-28800;
+    return data((await sql(`SELECT id,label,starts,ends,people FROM table_reservations
+     WHERE table_id=? AND state='pending' AND starts>? AND ends>?
+     ORDER BY starts LIMIT 250`,tid,start,now).all()).results);
+   }
+   if(!requested(transition))return invalid();
+   const {op,action,starts,ends,people}=transition,label=parse(transition.label,60);
+   if(action==='cancelled'||action==='attended'){
+    const result=await db.batch([
+     sql("UPDATE table_reservations SET state=?,closed_by=?,closed=? WHERE id=? AND table_id=? AND state='pending' AND ends>? AND (?='cancelled' OR starts<=?)",action,actor.id,now,op,tid,now,action,now),
+     sql("INSERT INTO audit(at,actor,kind,subject) SELECT ?,?,?,? WHERE changes()>0",now,actor.id,'mesa.reserva.'+action,op)
+    ]);
+    return changes(result[0])?data({ok:true}):collide();
+   }
+   if(action!=='book'||!safe(label,60)||!Number.isSafeInteger(starts)||!Number.isSafeInteger(ends)||starts<now-60||starts>now+7776000||
+    ends-starts<900||ends-starts>28800||!Number.isInteger(people)||people<1||people>16)return invalid();
+   const result=await db.batch([
+    sql(`INSERT OR IGNORE INTO table_reservations(id,table_id,label,starts,ends,people,created_by,created)
+     SELECT ?,t.id,?,?,?,?,?,? FROM restaurant_tables t WHERE t.id=? AND t.active=1 AND seats>=?
+     AND NOT EXISTS(SELECT 1 FROM table_reservations WHERE table_id=t.id AND state='pending' AND starts>? AND starts<? AND ends>?)
+     AND (SELECT COUNT(*) FROM table_reservations WHERE table_id=t.id AND state='pending' AND starts>? AND ends>?)<250
+     AND (?>? OR NOT EXISTS(SELECT 1 FROM orders o JOIN order_tables link ON link.order_id=o.id
+      WHERE link.table_id=t.id AND o.shift=(SELECT id FROM shifts WHERE closed IS NULL) AND o.status IN ('pendiente','preparando','listo')))`,
+     op,label,starts,ends,people,actor.id,now,tid,people,starts-28800,ends,starts,now-28800,now,starts,now),
+    sql("INSERT INTO audit(at,actor,kind,subject) SELECT ?,?,'mesa.reserva.creada',? WHERE changes()>0",now,actor.id,op)
+   ]);
+   if(changes(result[0]))return data({id:op},201);
+   const replay=await sql("SELECT id FROM table_reservations WHERE id=? AND table_id=? AND label=? AND starts=? AND ends=? AND people=? AND created_by=? AND state='pending'",op,tid,label,starts,ends,people,actor.id).first();
+   return replay?data({id:op}):bad(409,'No se pudo reservar: revisá el horario, la capacidad o si otra persona ya reservó esa mesa.');
+  }
+  if(p==='/api/table-layout'){
+   if(!allow(actor,'admin','caja'))return blocked();
+   if(r.method==='GET'){
+    const salon=parse(u.searchParams.get('salon'),20);
+    if(!safe(salon,20))return invalid();
+    const [plan,spots]=await db.batch([
+     sql('SELECT png,version FROM restaurant_salon_layout WHERE salon=?',salon),
+     sql(`SELECT t.id,p.x,p.y,p.version FROM restaurant_tables t JOIN restaurant_table_positions p ON p.table_id=t.id
+      WHERE t.salon=? AND (t.active=1 OR ?=1) ORDER BY t.label LIMIT 100`,salon,actor.role==='admin'?1:0)
+    ]);
+    return data({plan:plan.results[0]??null,spots:spots.results});
+   }
+   if(!allow(actor,'admin')||r.method!=='POST')return blocked();
+   const d=await body(r,166000),salon=parse(d?.salon,20),version=d?.version;
+   if(!safe(salon,20)||!Number.isSafeInteger(version)||version<0)return invalid();
+   if(d?.action==='background'){
+    const png=d?.png;if(png!==null&&!validPlanPng(png))return invalid();
+    const results=await db.batch([
+     sql(`INSERT INTO restaurant_salon_layout(salon,png,version)
+      SELECT ?,?,1 WHERE EXISTS(SELECT 1 FROM restaurant_tables WHERE salon=?)
+      AND (?=0 OR EXISTS(SELECT 1 FROM restaurant_salon_layout WHERE salon=?))
+      AND ((SELECT COUNT(*) FROM restaurant_salon_layout)<60 OR EXISTS(SELECT 1 FROM restaurant_salon_layout WHERE salon=?))
+      AND ((SELECT COUNT(*) FROM restaurant_salon_layout WHERE png IS NOT NULL)<12 OR ? IS NULL OR EXISTS(SELECT 1 FROM restaurant_salon_layout WHERE salon=? AND png IS NOT NULL))
+      ON CONFLICT(salon) DO UPDATE SET png=excluded.png,version=restaurant_salon_layout.version+1 WHERE restaurant_salon_layout.version=?`,
+      salon,png,salon,version,salon,salon,png===null?null:1,salon,version),
+     sql("INSERT INTO audit(at,actor,kind,subject) SELECT ?,?,'mesa.croquis.guardado',? WHERE changes()>0",now,actor.id,salon)
+    ]);
+    return changes(results[0])?data({ok:true}):collide();
+   }
+   if(d?.action==='position'){
+    const {table,x,y}=d;
+    if(typeof table!=='string'||!id.test(table)||![x,y].every(n=>Number.isInteger(n)&&n>=8&&n<=92))return invalid();
+    const results=await db.batch([
+     sql(`INSERT INTO restaurant_table_positions(table_id,x,y,version)
+      SELECT id,?,?,1 FROM restaurant_tables WHERE id=? AND salon=? AND (?=0 OR EXISTS(SELECT 1 FROM restaurant_table_positions WHERE table_id=?))
+      AND NOT EXISTS(SELECT 1 FROM restaurant_table_positions p JOIN restaurant_tables t ON t.id=p.table_id
+       WHERE t.salon=? AND t.id<>? AND abs(p.x-?)<8 AND abs(p.y-?)<8)
+      ON CONFLICT(table_id) DO UPDATE SET x=excluded.x,y=excluded.y,version=restaurant_table_positions.version+1 WHERE restaurant_table_positions.version=?`,
+      x,y,table,salon,version,table,salon,table,x,y,version),
+     sql("INSERT INTO audit(at,actor,kind,subject) SELECT ?,?,'mesa.ubicacion.guardada',? WHERE changes()>0",now,actor.id,table)
+    ]);
+    return changes(results[0])?data({ok:true}):collide();
+   }
+   return invalid();
+  }
   if(p==='/api/catalog'){
    if(!allow(actor,'admin','caja'))return blocked();
    if(r.method==='GET')return data((await sql('SELECT id,label,price,active FROM products WHERE active=1 ORDER BY label LIMIT 250').all()).results);
@@ -260,26 +377,28 @@ export function buildCommercial(html,renderThermal=null){
     return data(headers.results.map(o=>({...o,lines:groups.get(o.id)||[]})));
    }
    if(!allow(actor,'admin','caja'))return blocked();
-   const d=await body(r),dest=parse(d?.destination,60),lines=cartLines(d?.lines);
-   if(!requested(d)||!lines||!safe(dest,60)||!cents(d.expected)||d.expected<=0)return invalid();
-   const payload=JSON.stringify(lines),request=await hash(JSON.stringify([dest,d.expected,lines])),nonce=crypto.randomUUID();
-   const [entry,details]=await db.batch([
+   const d=await body(r),table=d?.table??null,confirmed=d?.acceptReserved===true,dest=parse(d?.destination,60),lines=cartLines(d?.lines);
+   if(!requested(d)||!lines||!(table===null?safe(dest,60):typeof table==='string'&&id.test(table)&&!dest)||!cents(d.expected)||d.expected<=0)return invalid();
+   const payload=JSON.stringify(lines),request=await hash(JSON.stringify([table===null?dest:(confirmed?['mesa',table,true]:['mesa',table]),d.expected,lines])),nonce=crypto.randomUUID();
+   const [entry,details,link]=await db.batch([
     sql(pricedCart+`INSERT OR IGNORE INTO orders(id,shift,created,created_by,total,request_hash,write_nonce,destination,status,changed_by,changed)
-     SELECT ?,s.id,?,?,?, ?,?,?,'pendiente',?,? FROM shifts s
-     WHERE s.closed IS NULL AND (SELECT COUNT(*) FROM basket)=?
+     SELECT ?,s.id,?,?,?, ?,?,${table?"(SELECT label||' · '||salon FROM restaurant_tables WHERE id=? AND active=1)":'?'},'pendiente',?,? FROM shifts s
+     WHERE s.closed IS NULL ${table?'AND EXISTS(SELECT 1 FROM restaurant_tables WHERE id=? AND active=1)':''} AND (SELECT COUNT(*) FROM basket)=?
       AND (SELECT SUM(price*qty) FROM basket)=?
+      ${table&&!confirmed?"AND NOT EXISTS (SELECT 1 FROM table_reservations WHERE table_id=? AND state='pending' AND starts>? AND starts<=? AND ends>?)":''}
       AND (SELECT COUNT(*) FROM orders WHERE shift=s.id AND status IN ('pendiente','preparando','listo'))<150`,
-     payload,d.op,now,actor.id,d.expected,request,nonce,dest,actor.id,now,lines.length,d.expected),
+     payload,d.op,now,actor.id,d.expected,request,nonce,table||dest,actor.id,now,...(table?[table]:[]),lines.length,d.expected,...(table&&!confirmed?[table,now-28800,now,now]:[])),
     sql(pricedCart+`INSERT INTO order_items(order_id,position,product_id,label,unit,qty)
-     SELECT o.id,b.position,b.id,b.label,b.price,b.qty FROM basket b JOIN orders o ON o.id=? AND o.write_nonce=?`,payload,d.op,nonce)
+     SELECT o.id,b.position,b.id,b.label,b.price,b.qty FROM basket b JOIN orders o ON o.id=? AND o.write_nonce=?`,payload,d.op,nonce),
+    ...(table?[sql('INSERT INTO order_tables(order_id,table_id) SELECT id,? FROM orders WHERE id=? AND write_nonce=?',table,d.op,nonce)]:[])
    ]);
    if(changes(entry)){
-    if(changes(details)!==lines.length)throw Error('order detail invariant');
+    if(changes(details)!==lines.length||(table&&changes(link)!==1))throw Error('order detail invariant');
     return data({id:d.op},201);
    }
    const replay=await sql('SELECT id FROM orders WHERE id=? AND created_by=? AND request_hash=?',d.op,actor.id,request).first();
    if(replay)return data({id:d.op,replayed:true});
-   return bad(409,'Cambió el menú, el precio o el turno. Actualizá y revisá el pedido antes de enviarlo.');
+   return bad(409,'Cambió el menú, el precio, la mesa o el turno. Revisá el pedido y si la mesa quedó reservada.');
   }
   const action=p.match(/^\/api\/orders\/([0-9a-f-]{36})\/(prepare|ready|pay|cancel)$/);
   if(action&&r.method==='POST'){

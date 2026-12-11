@@ -40,3 +40,50 @@ La [rama de respaldos cifrados](../RESPALDOS.md) está probada con el formato de
 ## Pedidos de varios productos
 
 La comanda se guarda completa, con nombres y precios vigentes al enviarla. Si cambia el total del menú o un producto ya no está disponible, se pide revisar el carrito antes de enviarlo. Cocina recibe el detalle sin precios y el recibo identifica cada renglón. Reenviar la misma solicitud no crea una comanda adicional.
+
+### Historial de pedidos en Cocina
+
+Cocina conserva las acciones existentes y agrupa las comandas activas en Pendientes, Preparando y Listos (en columnas a lo ancho o apiladas en pantalla angosta). Tocar la tarjeta activa o elegir Ver pedido abre el detalle en grande, sin cambiar el estado ni consultar el servidor; en móvil ocupa toda la pantalla. Debajo aparecen los pedidos finalizados (cobrados) o cancelados. Se puede consultar cualquiera de los 7 últimos turnos registrados, abiertos o cerrados, en páginas de 20. Los pedidos listos pendientes de cobro siguen visibles en las comandas activas. Las líneas del ticket se consultan solo al abrirlo y nunca incluyen precios, montos ni formas de pago. El historial no tiene sondeos automáticos; se puede actualizar manualmente.
+
+### Mesas (Administración y Caja)
+
+Para instalaciones con D1 existente, aplicar `migrations/001-restaurant-tables.sql`
+al D1 de la instalación **antes** de habilitar el código. La migración se puede
+repetir, agrega dos tablas y un índice, no reescribe los pedidos ni cambia los
+datos de sesión o el identificador de instalación. Para instalaciones nuevas,
+`schema.sql` ya incluye lo mismo. No carga mesas de muestra ni importa datos
+del Demo.
+
+Administración puede configurar nombre, salón, asientos (1–16) y estado.
+El programa no deja editar o desactivar una mesa con pedidos abiertos.
+Caja y Administración pueden abrir Mesas, ver la ocupación derivada de los
+pedidos activos del turno y elegir «Tomar pedido». También se mantiene el texto
+libre de destino y el comportamiento existente de «Para llevar».
+Cocina recibe solo los datos de pedido permitidos; la mesa aparece como el
+texto de destino de siempre. Cobrar o cancelar el último pedido libera la
+mesa. No se guardan clientes, reservas ni croquis; no hay actualización
+periódica, solo mediante navegación y el botón «Actualizar mesas».
+
+### Reservas y croquis de Mesas
+
+Aplicar también `migrations/002-table-reservations-and-layout.sql` al D1
+de la instalación antes de habilitar esta segunda parte (primero la 001). Las
+dos migraciones son aditivas y repetibles, sin cargar los datos o imágenes del
+Demo. Una instalación nueva puede usar `schema.sql` actualizado.
+
+- **Caja y Administración:** abrir una tarjeta y pulsar **Ver reservas**.
+  Usar una referencia corta, sin teléfonos ni datos sensibles. Las horas son
+  las locales del dispositivo; usar la misma zona horaria en todas las cajas.
+  Duración de 15 minutos a 8 horas, hasta 90 días, y sin exceder los asientos
+  configurados. La reserva se registra solo si la mesa no tiene una reserva
+  solapada. Para una mesa reservada ahora, se debe confirmar que la comanda es
+  para esa reserva. El personal puede marcarla atendida o cancelarla.
+- **Administración:** en cada salón, **Ver croquis**. La imagen local (PNG,
+  JPG, WebP, hasta 4 MB) se convierte a PNG de tamaño reducido y se guarda en
+  el D1 del restaurante. Se aceptan hasta 12 fondos simultáneos. Ubicar las
+  mesas con clic o editar los porcentajes usando el teclado. Solo se guardan
+  al pulsar el botón. Si otra persona editó antes, actualizar y volver a
+  intentarlo. Caja puede consultar el croquis, no editarlo.
+- Los dibujos son una vista complementaria: la cuadrícula y las comandas
+  anteriores siguen disponibles, y Cocina sigue sin ver reservas. Los pedidos
+  y recibos conservan el destino escrito en el momento de crearse.

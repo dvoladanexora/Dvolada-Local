@@ -4,7 +4,21 @@
 :root{font:16px system-ui;color:#fff;background:#0b1423;color-scheme:dark}*{box-sizing:border-box}body{max-width:980px;margin:auto;padding:17px}h1,h2{margin:.4em 0}.muted{color:#b7c5de}.stack{display:grid;gap:.7em;margin:.75em 0}.bill-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(82px,1fr));gap:.5em}.actions{display:flex;flex-wrap:wrap;gap:.6em;margin:.5em 0}section{padding:1em;background:#152238;border:1px solid #64729d;border-radius:14px;margin:.7em 0;min-width:0}label{display:grid;gap:.25em}button,input,select{font:inherit;padding:.53em;border:1px solid #9baed2;border-radius:8px;min-height:44px;max-width:100%}button,.print-link{background:#204577;color:#fff;cursor:pointer}.print-link{display:inline-flex;align-items:center;padding:.53em;border:1px solid #9baed2;border-radius:8px;min-height:44px}button:disabled{opacity:.5}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid orange;outline-offset:2px}input[readonly]{width:100%}strong{overflow-wrap:anywhere}.grid{display:grid;gap:1em;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr))}@media(max-width:480px){body{padding:10px}}
 
 .k-board{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.75rem;margin-top:.75rem;align-items:start}.k-lane{margin:0;padding:.7rem;min-width:0;background:#0d192b;border-color:#536486}.k-lane h3{margin:.05rem 0 .65rem;font-size:1.05rem}.k-lane .k-order{padding:.6rem;margin:0 0 .55rem;background:#192943;border-color:#566683}.k-lane .k-order:last-child{margin-bottom:0}.k-lane .k-order ul{margin:.55rem 0;padding-inline-start:1.15rem;overflow-wrap:anywhere}.k-lane .k-order button{width:100%}.k-lane p{margin:.45rem 0}@media(max-width:740px){.k-board{grid-template-columns:1fr}}.k-history .history-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:.6rem;padding:.7rem 0;border-bottom:1px solid #64729d}.history-row div{min-width:0}.history-row small{display:block;margin-top:.2rem}.history-row button{white-space:normal}.k-ticket{width:min(23rem,calc(100% - 24px));max-height:calc(100dvh - 24px);padding:1.25rem 1.4rem;border:0;border-radius:12px;background:#fff8e6;color:#231b16;box-shadow:0 18px 70px #0008;overflow:auto;color-scheme:light}.k-ticket::backdrop{background:#020618cc}.k-ticket h2{margin:0 0 .6rem}.k-ticket p{overflow-wrap:anywhere}.k-ticket ul{margin:1rem 0;padding:.65rem 0;list-style:none;border-block:1px dashed #735d4c}.k-ticket li{display:grid;grid-template-columns:2.7rem 1fr;padding:.35rem 0;overflow-wrap:anywhere}.k-ticket li span:first-child{font-weight:bold}.k-ticket button{width:100%;margin-top:.75rem;background:#432e23;border-color:#432e23}body:has(.k-ticket[open]){overflow:hidden}.k-lane .k-card-open{display:block;text-align:left;background:transparent;border-color:transparent;padding:.3rem .45rem}.k-lane .k-card-open:hover{background:#243754;border-color:#6c82a6}.k-card-open .k-card-items{display:grid;gap:.25rem;margin:.5rem 0;overflow-wrap:anywhere}.k-card-open .k-card-action{display:block;line-height:1.4;color:#b9dbff;text-decoration:underline;text-underline-offset:.14em;margin-top:.45rem}.k-ticket-active{width:min(39rem,calc(100% - 28px));padding:clamp(1.1rem,4vw,2rem);font-size:1.15rem}.k-ticket-active li{grid-template-columns:3.5rem minmax(0,1fr);font-size:1.25rem;line-height:1.4}.k-ticket-active h2{font-size:clamp(1.4rem,3vw,1.9rem);overflow-wrap:anywhere}.k-ticket-active p{margin:.58rem 0}.k-ticket-active .k-close{position:sticky;top:0;float:right;width:auto;margin:0 0 .5rem .75rem}@media(max-width:620px){.k-ticket-active{margin:0;width:100%;height:100dvh;max-width:none;max-height:none;border-radius:0}.k-ticket-active .k-close{top:0}}
-</style></head>
+ .dining-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:1rem}
+ .dining-item{border:1px solid #566988;border-radius:14px;min-width:0;padding:.75rem;text-align:center;background:#132038}
+ .dining-item strong,.dining-item small{display:block;overflow-wrap:anywhere}.dining-item small{margin:.2rem 0 .5rem}
+ .dining-item button{margin:.3rem 0;width:100%}.dining-shape{position:relative;margin:1.2rem auto;width:95px;height:75px;display:grid;place-items:center}
+ .dining-top{width:65px;height:48px;z-index:1;border-radius:14px;border:3px solid #764622;background:repeating-linear-gradient(9deg,#b47a47,#c98850 5px,#bc8250 9px);box-shadow:0px 5px 10px #05080e}
+ .dining-seat{position:absolute;width:13px;height:13px;border:2px solid #754d33;border-radius:4px;background:#d39a64}
+ .dining-state{color:#b5f3d5}.dining-state[data-status="ocupada"]{color:#ffd497}.dining-state[data-status="reservada"]{color:#ecd997}.dining-state[data-status="inactiva"]{color:#f0bdc9}
+ .floor-plan{position:relative;aspect-ratio:4/3;width:100%;margin:1rem 0;overflow:hidden;border:1px solid #8a9dbf;border-radius:10px;background-color:#0b1524;background-image:linear-gradient(#42648044 1px,transparent 1px),linear-gradient(90deg,#42648044 1px,transparent 1px);background-size:20px 20px}
+ .floor-plan img{position:absolute;inset:0;width:100%;height:100%;object-fit:fill;pointer-events:none}
+ .floor-pin{position:absolute;z-index:1;transform:translate(-50%,-50%);min-width:28px;min-height:28px;max-width:17%;overflow:hidden;padding:.1rem .22rem;border:2px solid #562e14;border-radius:8px;background:repeating-linear-gradient(3deg,#b47a47,#c98850 5px,#bc8250 9px);font-size:.72rem;color:#1c0e05;box-shadow:0 3px 5px #0008;cursor:pointer}
+ .floor-pin[data-status="ocupada"]{border-color:#ffab56}.floor-pin[data-status="reservada"]{border-color:#8f549f}.floor-pin[data-status="inactiva"]{opacity:.7}
+ .reservation-window{width:min(95vw,520px);max-height:90dvh;overflow:auto;background:#102037;color:white;border:1px solid #91a1be;border-radius:12px;padding:1rem}
+ .reservation-window::backdrop{background:#030910bd}.reservation-window p{overflow-wrap:anywhere}
+ .reservation-window input,.reservation-window select,.dining-item input{min-width:0;width:100%}
+ </style></head>
 <body><header><h1>Dvolada Local</h1><p class="muted">Piloto de operación compartida · solo datos ficticios</p></header><p id="notice" role="status" aria-live="polite"></p><main id="app"></main>
 <script nonce="%%NONCE%%">
 'use strict';
@@ -35,7 +49,7 @@ async function unlockKitchenBell(){
 }
 const $=id=>document.getElementById(id),app=$('app'),notice=$('notice');
 let viewer=null,epoch=0,working=false,currentView='';
-let basket=[],basketShift=null,basketDest='Para llevar',orderAttempt=null;
+let basket=[],basketShift=null,basketDest='Para llevar',orderAttempt=null,basketTable=null,chooseTable=null,selectedSalon='';
 const make=(tag,text)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;return e;};
 const button=(text,fn)=>{const b=make('button',text);b.type='button';b.addEventListener('click',()=>void invoke(fn,b));return b;};
 const money=n=>'L '+(n/100).toFixed(2);
@@ -78,7 +92,7 @@ function secret(parent,title,value,next){
  parent.append(lab,make('p','Guardalo en un gestor de contraseñas. No lo compartás con otros empleados.'),button('Continuar',next));
 }
 function showLogin(){
- epoch++;currentView='';basket=[];basketShift=null;basketDest='Para llevar';orderAttempt=null;app.replaceChildren();
+ epoch++;currentView='';basket=[];basketShift=null;basketDest='Para llevar';orderAttempt=null;basketTable=null;chooseTable=null;selectedSalon='';app.replaceChildren();
  const sign=card('Entrar a tu negocio'),activation=card('Activar cuenta individual'),grid=make('div');grid.className='grid';
  for(const [box,path,caption] of [[sign,'login','Iniciar sesión'],[activation,'activate','Activar cuenta']]){
   const [ul,u]=field('Usuario'),[pl,p]=field(path==='login'?'Contraseña':'Código de activación','password');u.autocomplete='username';p.autocomplete=path==='login'?'current-password':'one-time-code';
@@ -95,7 +109,7 @@ function showLogin(){
 }
 function nav(view){
  const bar=make('div');bar.className='actions';
- for(const [id,name] of [['inicio','Operación'],...(viewer.role!=='cocina'?[['comprobantes','Comprobantes']]:[]),...(viewer.role==='admin'?[['personal','Personal'],['catalogo','Menú'],['reporte','Reporte']]:[])]){
+ for(const [id,name] of [['inicio','Operación'],...(viewer.role!=='cocina'?[['mesas','Mesas'],['comprobantes','Comprobantes']]:[]),...(viewer.role==='admin'?[['personal','Personal'],['catalogo','Menú'],['reporte','Reporte']]:[])]){
   if(id===view)continue;bar.append(button(name,()=>dashboard(id)));
  }
  bar.append(button('Cerrar sesión',async()=>{await req('logout',{});viewer=null;showLogin();}));return bar;
@@ -107,6 +121,7 @@ async function dashboard(view='inicio'){
  else if(view==='catalogo')await catalog(target);
  else if(view==='reporte')await report(target);
  else if(view==='comprobantes')await report(target,true);
+ else if(view==='mesas'&&viewer.role!=='cocina')await tables(target);
  else await operation(target);
  if(mine===epoch){
   app.replaceChildren(target);
@@ -212,12 +227,173 @@ function paymentFields(x,row){
   }
  }));
 }
+const diningStatus=table=>!table.active?'inactiva':table.occupied?'ocupada':table.reserved?'reservada':'libre';
+const localDateText=value=>new Date(value*1000).toLocaleString('es-HN',{dateStyle:'short',timeStyle:'short'});
+async function tableReservations(table,opening){
+ const dialog=make('dialog'),contents=make('div'),route='tables/'+table.id+'/reservations';
+ dialog.className='reservation-window';dialog.setAttribute('aria-label','Reservas '+table.label);
+ function close(){dialog.close();}
+ dialog.addEventListener('close',()=>{dialog.remove();opening?.focus();},{once:true});
+ async function draw(){
+  const existing=await req(route);if(!dialog.isConnected)return;
+  contents.replaceChildren(make('h2','Reservas · '+table.label),make('p','Controlá los horarios y la cantidad de personas. Se usa la hora de este dispositivo.'));
+  for(const booking of existing){
+   const row=card(booking.label+' · '+booking.people+' personas');
+   row.append(make('p',localDateText(booking.starts)+' a '+localDateText(booking.ends)));
+   const update=action=>async()=>{await req(route,{op:booking.id,action});await draw();msg('Reserva actualizada.');};
+   if(booking.starts<=Math.floor(Date.now()/1000))row.append(button('Marcar atendida',update('attended')));
+   row.append(button('Cancelar reserva',async()=>{
+    if(confirm('¿Cancelar la reserva?'))await update('cancelled')();
+   }));contents.append(row);
+  }
+  if(!existing.length)contents.append(make('p','Sin reservas próximas.'));
+  const form=make('form'),[rl,label]=field('Nombre corto o referencia de reserva'),[tl,start]=field('Fecha y hora','datetime-local'),
+   [ll,duration]=field('Duración (minutos)','number','60'),[nl,people]=field('Personas','number',String(Math.min(2,table.seats)));
+  label.maxLength=60;label.required=true;start.required=true;duration.min=15;duration.max=480;duration.required=true;people.min=1;people.max=table.seats;people.required=true;
+  const save=make('button','Reservar mesa');let last;
+  form.className='stack';form.append(rl,tl,ll,nl,save);
+  form.addEventListener('submit',e=>{e.preventDefault();void invoke(async()=>{
+   const starts=Math.floor(new Date(start.value).getTime()/1000),ends=starts+Number(duration.value)*60;
+   const payload={action:'book',label:label.value.trim(),starts,ends,people:Number(people.value)};
+   const fingerprint=JSON.stringify(payload);if(last?.fingerprint!==fingerprint)last={op:uuid(),fingerprint};
+   await req(route,{...payload,op:last.op});await draw();msg('Reserva registrada.');
+  },save)});
+  if(table.active)contents.append(form);
+ }
+ const dismiss=make('button','Cerrar reservas');dismiss.type='button';dismiss.addEventListener('click',close);
+ dialog.append(dismiss,contents);document.body.append(dialog);
+ try{await draw();dialog.showModal();}catch(e){dialog.remove();throw e;}
+}
+async function floorPng(file){
+ if(!file||!['image/png','image/jpeg','image/webp'].includes(file.type)||file.size>4000000)throw Error('Elegí una imagen PNG, JPG o WebP de hasta 4 MB.');
+ const img=await createImageBitmap(file),canvas=make('canvas'),ctx=canvas.getContext('2d');
+ try{
+  let scale=Math.min(1,1300/img.width,1000/img.height);
+  for(let i=0;i<8;i++){
+   canvas.width=Math.max(1,Math.round(img.width*scale));canvas.height=Math.max(1,Math.round(img.height*scale));
+   ctx.fillStyle='#ffffff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(img,0,0,canvas.width,canvas.height);
+   const encoded=canvas.toDataURL('image/png').split(',')[1];
+   if(encoded?.length<=160000)return encoded;scale*=.8;
+  }
+  throw Error('La imagen del plano sigue siendo demasiado grande.');
+ }finally{img.close();}
+}
+async function floorLayout(salon,items,admin){
+ const box=card('Croquis · '+salon),floor=make('div');floor.className='floor-plan';box.append(floor);
+ const route='table-layout',layout=await req(route+'?salon='+encodeURIComponent(salon));
+ if(layout.plan?.png){
+  const image=make('img');image.alt='Plano de '+salon;image.src='data:image/png;base64,'+layout.plan.png;floor.append(image);
+ }
+ const spots=new Map(layout.spots.map(p=>[p.id,p]));
+ for(const table of items){
+  const spot=spots.get(table.id);if(!spot)continue;
+  const chip=button(table.label,async()=>{document.getElementById('spot-'+table.id)?.scrollIntoView({block:'center'});document.getElementById('spot-'+table.id)?.focus({preventScroll:true});});
+  chip.className='floor-pin';chip.dataset.status=diningStatus(table);chip.style.left=spot.x+'%';chip.style.top=spot.y+'%';chip.title=table.label;floor.append(chip);
+ }
+ if(!spots.size)box.append(make('p',admin?'Colocá las mesas en el croquis con un clic o con las coordenadas.':'Todavía no hay mesas ubicadas en este croquis.'));
+ if(!admin)return box;
+ const form=make('form'),[ul,file]=field('Subir imagen del croquis','file'),save=make('button','Guardar croquis');
+ file.accept='image/png,image/jpeg,image/webp';file.required=true;
+ form.className='stack';form.append(ul,save);
+ form.addEventListener('submit',e=>{e.preventDefault();void invoke(async()=>{
+  const png=await floorPng(file.files[0]);await req(route,{salon,png,action:'background',version:layout.plan?.version||0});
+  await dashboard('mesas');msg('Croquis actualizado.');
+ },save)});
+ box.append(form);
+ if(layout.plan?.png)box.append(button('Quitar imagen del croquis',async()=>{
+  if(!confirm('¿Quitar la imagen? Las mesas conservarán su posición.'))return;
+  await req(route,{salon,action:'background',png:null,version:layout.plan.version});await dashboard('mesas');
+ }));
+ const edit=make('form'),[tl,table]=select('Mesa para ubicar',items.map(t=>[t.id,t.label])),
+  [xl,x]=field('Distancia izquierda (%)','number'),[yl,y]=field('Distancia arriba (%)','number'),move=make('button','Guardar ubicación');
+ for(const n of [x,y]){n.min=8;n.max=92;n.required=true;}
+ const showPosition=()=>{const spot=spots.get(table.value);x.value=spot?.x??50;y.value=spot?.y??50;};
+ table.addEventListener('change',showPosition);showPosition();
+ floor.addEventListener('click',e=>{
+  if(e.target.closest('button'))return;
+  const rect=floor.getBoundingClientRect(),value=(point,size)=>Math.min(92,Math.max(8,Math.round(point/size*100)));
+  x.value=value(e.clientX-rect.left,rect.width);y.value=value(e.clientY-rect.top,rect.height);
+ });
+ edit.className='stack';edit.append(tl,xl,yl,move);
+ edit.addEventListener('submit',e=>{e.preventDefault();void invoke(async()=>{
+  await req(route,{salon,action:'position',table:table.value,x:Number(x.value),y:Number(y.value),version:spots.get(table.value)?.version||0});
+  await dashboard('mesas');msg('Ubicación actualizada.');
+ },move)});
+ box.append(edit);return box;
+}
+async function tables(target){
+ const rows=await req('tables'),box=card('Mesas');
+ box.append(make('p','Elegí una mesa para tomar el pedido. La ocupación refleja los pedidos aún sin cobrar.'));
+ box.append(button('Actualizar mesas',async()=>dashboard('mesas')));
+ const admin=viewer.role==='admin',groups=new Map();
+ function editor(table){
+  const edit=card(table?'Editar mesa':'Nueva mesa'),form=make('form'),[nl,name]=field('Nombre de la mesa','text',table?.label||''),
+   [sl,salon]=field('Salón','text',table?.salon||''),[cl,capacity]=field('Asientos','number',table?.seats||4),
+   [al,active]=select('Estado',[['1','Activa'],['0','Inactiva']]);
+  name.maxLength=35;salon.maxLength=20;name.required=true;salon.required=true;
+  capacity.min=1;capacity.max=16;capacity.required=true;active.value=table?.active===0?'0':'1';
+  const save=make('button',table?'Guardar mesa':'Crear mesa');
+  const op=table?.id||uuid();
+  form.className='stack';form.append(nl,sl,cl,al,save);
+  form.addEventListener('submit',e=>{e.preventDefault();void invoke(async()=>{
+   await req('tables',{op,label:name.value,salon:salon.value,seats:Number(capacity.value),active:active.value==='1'});
+   await dashboard('mesas');msg(table?'Mesa actualizada.':'Mesa creada.');
+  },save)});
+  edit.append(form);return edit;
+ }
+ if(admin)box.append(editor(null));
+ for(const table of rows){
+  if(!groups.has(table.salon))groups.set(table.salon,[]);
+  groups.get(table.salon).push(table);
+ }
+ if(selectedSalon&&!groups.has(selectedSalon))selectedSalon='';
+ if(!rows.length)box.append(make('p',admin?'Todavía no hay mesas configuradas.':'Pedile al administrador que configure las mesas.'));
+ for(const [salon,items] of groups){
+  box.append(make('h3',salon));
+  const toggle=button(selectedSalon===salon?'Ocultar croquis':'Ver croquis',async()=>{selectedSalon=selectedSalon===salon?'':salon;await dashboard('mesas');});
+  toggle.setAttribute('aria-expanded',String(selectedSalon===salon));
+  box.append(toggle);
+  if(selectedSalon===salon)box.append(await floorLayout(salon,items,admin));
+  const grid=make('div');grid.className='dining-grid';box.append(grid);
+  for(const table of items){
+   const tile=make('article'),shape=make('div'),top=make('span');
+   tile.id='spot-'+table.id;tile.tabIndex=-1;tile.className='dining-item';shape.className='dining-shape';top.className='dining-top';
+   shape.setAttribute('aria-hidden','true');shape.append(top);
+   const drawn=Math.min(table.seats,8);
+   for(let i=0;i<drawn;i++){
+    const seat=make('span'),angle=-Math.PI/2+i*Math.PI*2/drawn;
+    seat.className='dining-seat';seat.style.left=(41+39*Math.cos(angle))+'px';seat.style.top=(31+32*Math.sin(angle))+'px';shape.append(seat);
+   }
+   const status=make('small',!table.active?'Inactiva':table.occupied?`Ocupada · ${table.occupied} ${table.occupied===1?'pedido':'pedidos'}`:table.reserved?'Reservada':'Libre');
+   status.className='dining-state';status.dataset.status=diningStatus(table);
+   tile.append(shape,make('strong',table.label),make('small',table.seats+(table.seats===1?' asiento':' asientos')),status);
+   if(table.active)tile.append(button('Tomar pedido',async()=>{
+    if(!await req('shift'))throw Error('Abrí caja antes de tomar un pedido.');
+    if(table.reserved&&!confirm('Esta mesa tiene una reserva vigente. ¿El pedido es para esa reserva?'))return;
+    chooseTable=table;await dashboard();document.getElementById('new-order')?.scrollIntoView({block:'start'});
+   }));
+   if(table.active){const reserve=button('Ver reservas',()=>tableReservations(table,reserve));tile.append(reserve);}
+   if(admin){
+    const details=make('details');details.append(make('summary','Editar '+table.label),editor(table));tile.append(details);
+   }
+   grid.append(tile);
+  }
+ }
+ target.append(box);
+}
 function orderCard(shift,products){
- if(basketShift!==shift.id){basket=[];basketDest='Para llevar';basketShift=shift.id;orderAttempt=null;}
+ if(basketShift!==shift.id){basket=[];basketDest='Para llevar';basketShift=shift.id;orderAttempt=null;basketTable=null;}
+ if(chooseTable){basketTable=chooseTable;chooseTable=null;}
  let available=products;
  const cardNode=card('Nuevo pedido'),[pl,p]=select('Producto',available.map(x=>[x.id,x.label+' · '+money(x.price)])),
   [ql,q]=field('Cantidad','number','1'),[dl,d]=field('Destino','text',basketDest);
+ cardNode.id='new-order';
  q.min='1';q.max='99';q.step='1';d.maxLength=60;d.addEventListener('input',()=>{basketDest=d.value;});
+ const tableNote=make('div');
+ if(basketTable){
+  dl.hidden=true;tableNote.append(make('strong',basketTable.label+' · '+basketTable.salon),
+   button('Quitar mesa',()=>{basketTable=null;tableNote.replaceChildren();dl.hidden=false;d.focus();}));
+ }
  const list=make('div');list.className='stack';list.setAttribute('aria-live','polite');
  const total=make('strong');
  const sum=()=>basket.reduce((a,x)=>a+x.qty*x.price,0);
@@ -235,11 +411,11 @@ function orderCard(shift,products){
  }
  const send=button('Enviar a cocina',async()=>{
   if(!basket.length)throw Error('Agregá al menos un producto.');
-  const items=basket.map(x=>({product:x.product,qty:x.qty})),expected=sum(),destination=d.value.trim();
-  const fingerprint=JSON.stringify([items,expected,destination]);
+  const items=basket.map(x=>({product:x.product,qty:x.qty})),expected=sum(),destination=basketTable?'':d.value.trim(),table=basketTable?.id;
+  const fingerprint=JSON.stringify([items,expected,destination,table]);
   if(orderAttempt?.fingerprint!==fingerprint)orderAttempt={fingerprint,op:uuid()};
-  await req('orders',{op:orderAttempt.op,lines:items,expected,destination});
-  basket=[];basketDest='Para llevar';orderAttempt=null;
+  await req('orders',{op:orderAttempt.op,lines:items,expected,destination,...(table?{table,acceptReserved:basketTable.reserved}:{})});
+  basket=[];basketDest='Para llevar';orderAttempt=null;basketTable=null;
   await dashboard();msg('Pedido enviado a cocina.');
  });
  const refresh=button('Actualizar precios del pedido',async()=>{
@@ -258,7 +434,7 @@ function orderCard(shift,products){
   else{if(basket.length>=20)throw Error('El pedido acepta hasta 20 productos distintos.');basket.push({product:x.id,label:x.label,price:x.price,qty:n});}
   q.value='1';draw();
  });
- const fields=make('div');fields.className='stack';fields.append(pl,ql,add,dl,list,total,refresh,send);cardNode.append(fields);draw();
+ const fields=make('div');fields.className='stack';fields.append(pl,ql,add,dl,tableNote,list,total,refresh,send);cardNode.append(fields);draw();
  return cardNode;
 }
 const kitchenDate=new Intl.DateTimeFormat('es-HN',{dateStyle:'short',timeStyle:'short',timeZone:'America/Tegucigalpa'});
