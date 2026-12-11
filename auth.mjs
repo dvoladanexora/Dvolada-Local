@@ -5,7 +5,7 @@ const bytes=s=>Uint8Array.from(s.match(/../g)||[],v=>parseInt(v,16));
 const digest=async s=>hex(await crypto.subtle.digest('SHA-256',enc.encode(s)));
 const token=req=>{const a=(req.headers.get('Cookie')||'').split(';').map(s=>s.trim()).filter(s=>s.startsWith(NAME+'='));const v=a.length===1?a[0].slice(NAME.length+1):'';return /^[0-9a-f]{64}$/.test(v)?v:null;};
 const cookie=(v,age=AGE)=>NAME+'='+v+'; Path=/; Max-Age='+age+'; HttpOnly; Secure; SameSite=Strict';
-const security={'Cache-Control':'private, no-store, max-age=0','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; frame-src 'self'; base-uri 'none'; object-src 'none'"};
+const security={'Cache-Control':'private, no-store, max-age=0','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'same-origin','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; frame-src 'self'; base-uri 'none'; object-src 'none'"};
 const response=(b,s=200,h={})=>new Response(b,{status:s,headers:{...security,...h}});
 const page=(r,b,s,h={})=>response(r.method==='HEAD'?null:b,s,{'Content-Type':'text/html; charset=utf-8',...h});
 const login=(r,s=200,msg='',h={})=>page(r,LOGIN.replace('%%LOGIN_ERROR%%',msg),s,h);
