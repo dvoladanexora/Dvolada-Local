@@ -290,6 +290,108 @@ export function buildCommercial(html,renderThermal=null){
    }
    return invalid();
   }
+  if(p==='/api/inventory'){
+   if(!allow(actor,'admin'))return blocked();
+   if(r.method==='GET'){
+    const offset=Number(u.searchParams.get('offset')||'0');if(!Number.isInteger(offset)||offset<0||offset>=120)return invalid();
+    const rows=(await sql(`SELECT i.id,i.label,i.unit,i.minimum,
+     COALESCE((SELECT SUM(l.remaining) FROM inventory_lots l WHERE l.ingredient_id=i.id AND l.remaining>0 AND l.expires>=?),0) AS total,
+     COALESCE((SELECT SUM(l.remaining) FROM inventory_lots l WHERE l.ingredient_id=i.id AND l.remaining>0 AND l.expires<?),0) AS expired,
+     COALESCE((SELECT SUM(r.quantity) FROM orders o JOIN inventory_reserved r ON r.order_id=o.id AND r.ingredient_id=i.id
+       WHERE o.shift=(SELECT id FROM shifts WHERE closed IS NULL) AND o.status='pendiente'),0) AS reserved
+     FROM ingredients i ORDER BY i.label LIMIT 31 OFFSET ?`,now,now,offset).all()).results;
+    return data({items:rows.slice(0,30),next:rows.length>30?offset+30:null});
+   }
+   const d=await body(r),label=parse(d?.label,60),minimum=d?.minimum;
+   if(!requested(d)||!safe(label,60)||!['kg','l','unidad'].includes(d.unit)||!Number.isInteger(minimum)||minimum<0||minimum>1e8)return invalid();
+   const results=await db.batch([
+    sql(`INSERT OR IGNORE INTO ingredients(id,label,unit,minimum)
+     SELECT ?,?,?,? WHERE (SELECT COUNT(*) FROM ingredients)<120 OR EXISTS(SELECT 1 FROM ingredients WHERE id=?)
+     ON CONFLICT(id) DO UPDATE SET label=excluded.label,minimum=excluded.minimum WHERE ingredients.unit=excluded.unit`,d.op,label,d.unit,minimum,d.op),
+    sql("INSERT INTO audit(at,actor,kind,subject) SELECT ?,?,'inventario.ingrediente',? WHERE changes()>0",now,actor.id,d.op)
+   ]);
+   return changes(results[0])?data({ok:true}):bad(409,'Nombre repetido, unidad no modificable o límite de 120 ingredientes.');
+  }
+  const ingredientLots=p.match(/^\/api\/inventory\/([0-9a-f-]{36})\/lots$/);
+  if(ingredientLots){
+   if(!allow(actor,'admin'))return blocked();
+   const ingredient=ingredientLots[1];
+   if(r.method==='GET'){
+    const found=await db.batch([
+     sql('SELECT id,label,unit FROM ingredients WHERE id=?',ingredient),
+     sql('SELECT id,quantity,remaining,expires,received,cost FROM inventory_lots WHERE ingredient_id=? ORDER BY received DESC,id DESC LIMIT 40',ingredient)
+    ]);
+    return found[0].results.length?data({ingredient:found[0].results[0],lots:found[1].results}):bad(404,'Ingrediente no disponible.');
+   }
+   const d=await body(r),qty=d?.quantity,cost=d?.cost;
+   let expires=9999999999;
+   if(d?.expiry!=null&&d.expiry!==''){
+    if(typeof d.expiry!=='string'||!/^\d{4}-\d\d-\d\d$/.test(d.expiry))return invalid();
+    expires=Date.parse(d.expiry+'T23:59:59-06:00')/1000;
+    if(!Number.isSafeInteger(expires)||expires<now||expires>now+315360000||new Date((expires-21600)*1000).toISOString().slice(0,10)!==d.expiry)return invalid();
+   }
+   if(!requested(d)||!Number.isInteger(qty)||qty<1||qty>1e8||!cents(cost)||cost>1e8)return invalid();
+   const results=await db.batch([
+    sql(`INSERT OR IGNORE INTO inventory_lots(id,ingredient_id,quantity,remaining,expires,received,received_by,cost)
+      SELECT ?,id,?,?,?,?,?,? FROM ingredients WHERE id=?
+      AND (SELECT COUNT(*) FROM inventory_lots WHERE ingredient_id=? AND remaining>0 AND expires>=?)<40
+      AND (SELECT COUNT(*) FROM inventory_lots WHERE ingredient_id=? AND remaining>0)<200`,
+     d.op,qty,qty,expires,now,actor.id,cost,ingredient,ingredient,now,ingredient),
+    sql("INSERT INTO audit(at,actor,kind,subject) SELECT ?,?,'inventario.entrada',? WHERE changes()>0",now,actor.id,d.op)
+   ]);
+   if(changes(results[0]))return data({id:d.op},201);
+   const replay=await sql('SELECT id FROM inventory_lots WHERE id=? AND ingredient_id=? AND quantity=? AND expires=? AND cost=? AND received_by=?',d.op,ingredient,qty,expires,cost,actor.id).first();
+   return replay?data({id:d.op}):bad(409,'El ingrediente no existe, tiene 40 lotes vigentes o requiere registrar la merma de lotes viejos.');
+  }
+  const lotWaste=p.match(/^\/api\/inventory\/lots\/([0-9a-f-]{36})\/waste$/);
+  if(lotWaste){
+   if(!allow(actor,'admin'))return blocked();
+   const lot=lotWaste[1];
+   if(r.method==='GET')return data((await sql(`SELECT w.id,w.quantity,w.cost,w.reason,w.note,w.created,e.label AS employee
+    FROM inventory_waste w JOIN employees e ON e.id=w.created_by WHERE w.lot_id=? ORDER BY w.created DESC,w.id DESC LIMIT 25`,lot).all()).results);
+   const d=await body(r),qty=d?.quantity,reason=d?.reason,note=parse(d?.note,160);
+   if(!requested(d)||!Number.isInteger(qty)||qty<1||qty>1e8||!['vencido','danado','derrame','otro'].includes(reason)||!safe(note,160)||note.length<5)return invalid();
+   const result=await sql(`INSERT OR IGNORE INTO inventory_waste(id,lot_id,quantity,cost,reason,note,created,created_by)
+    SELECT ?,l.id,?,(l.cost*(l.quantity-l.remaining+?))/l.quantity-(l.cost*(l.quantity-l.remaining))/l.quantity,?,?,?,?
+    FROM inventory_lots l WHERE l.id=? AND l.remaining>=?
+    AND (?<>'vencido' OR l.expires<?)
+    AND (l.expires<? OR ?<=COALESCE((
+     SELECT SUM(other.remaining) FROM inventory_lots other WHERE other.ingredient_id=l.ingredient_id AND other.remaining>0 AND other.expires>=?
+    ),0)-COALESCE((
+     SELECT SUM(r.quantity) FROM orders o JOIN inventory_reserved r ON r.order_id=o.id AND r.ingredient_id=l.ingredient_id
+     WHERE o.shift=(SELECT id FROM shifts WHERE closed IS NULL) AND o.status='pendiente'
+    ),0))`,d.op,qty,qty,reason,note,now,actor.id,lot,qty,reason,now,now,qty,now).run();
+   if(changes(result))return data({id:d.op},201);
+   const replay=await sql('SELECT id FROM inventory_waste WHERE id=? AND lot_id=? AND quantity=? AND reason=? AND note=? AND created_by=?',
+    d.op,lot,qty,reason,note,actor.id).first();
+   return replay?data({id:d.op}):bad(409,'Revisá la cantidad y el motivo. La merma no puede descontar insumos reservados a pedidos.');
+  }
+  const productRecipe=p.match(/^\/api\/recipes\/([a-z0-9-]{1,36})$/);
+  if(productRecipe){
+   if(!allow(actor,'admin'))return blocked();
+   const product=productRecipe[1],readRecipe=()=>sql('SELECT ingredient_id,quantity FROM recipes WHERE product_id=? ORDER BY ingredient_id',product).all();
+   if(r.method==='GET'){
+    const [ingredients,recipe]=await db.batch([sql('SELECT id,label,unit FROM ingredients ORDER BY label LIMIT 120'),sql('SELECT ingredient_id,quantity FROM recipes WHERE product_id=? ORDER BY ingredient_id',product)]);
+    const rows=recipe.results;return data({ingredients:ingredients.results,recipe:rows,revision:JSON.stringify(rows)});
+   }
+   const d=await body(r),rows=d?.recipe;
+   if(!Array.isArray(rows)||rows.length>16||typeof d.revision!=='string'||d.revision.length>1500)return invalid();
+   const seen=new Set(),entries=[];
+   for(const line of rows){
+    if(typeof line?.ingredient_id!=='string'||!id.test(line.ingredient_id)||seen.has(line.ingredient_id)||
+     !Number.isInteger(line.quantity)||line.quantity<1||line.quantity>1e6)return invalid();
+    seen.add(line.ingredient_id);entries.push({ingredient_id:line.ingredient_id,quantity:line.quantity});
+   }
+   // Compare and update recipe with one guarded statement; the trigger replaces the component set atomically.
+   const full=JSON.stringify(entries.sort((a,b)=>a.ingredient_id.localeCompare(b.ingredient_id)));
+   const current=JSON.stringify((await readRecipe()).results);
+   if(current!==d.revision)return collide();
+   const results=await db.batch([
+    sql(`INSERT INTO recipe_edits(product_id,expected,next,editor,edited)
+     SELECT id,?,?,?,? FROM products WHERE id=? AND active=1`,current,full,actor.id,now,product)
+   ]);
+   return changes(results[0])?data({ok:true}):collide();
+  }
   if(p==='/api/catalog'){
    if(!allow(actor,'admin','caja'))return blocked();
    if(r.method==='GET')return data((await sql('SELECT id,label,price,active FROM products WHERE active=1 ORDER BY label LIMIT 250').all()).results);
@@ -389,11 +491,11 @@ export function buildCommercial(html,renderThermal=null){
       AND (SELECT COUNT(*) FROM orders WHERE shift=s.id AND status IN ('pendiente','preparando','listo'))<150`,
      payload,d.op,now,actor.id,d.expected,request,nonce,table||dest,actor.id,now,...(table?[table]:[]),lines.length,d.expected,...(table&&!confirmed?[table,now-28800,now,now]:[])),
     sql(pricedCart+`INSERT INTO order_items(order_id,position,product_id,label,unit,qty)
-     SELECT o.id,b.position,b.id,b.label,b.price,b.qty FROM basket b JOIN orders o ON o.id=? AND o.write_nonce=?`,payload,d.op,nonce),
+     SELECT o.id,b.position,b.id,b.label,b.price,b.qty FROM basket b JOIN orders o ON o.id=? AND o.write_nonce=? RETURNING position`,payload,d.op,nonce),
     ...(table?[sql('INSERT INTO order_tables(order_id,table_id) SELECT id,? FROM orders WHERE id=? AND write_nonce=?',table,d.op,nonce)]:[])
    ]);
    if(changes(entry)){
-    if(changes(details)!==lines.length||(table&&changes(link)!==1))throw Error('order detail invariant');
+    if(details.results.length!==lines.length||(table&&changes(link)!==1))throw Error('order detail invariant');
     return data({id:d.op},201);
    }
    const replay=await sql('SELECT id FROM orders WHERE id=? AND created_by=? AND request_hash=?',d.op,actor.id,request).first();
@@ -428,6 +530,13 @@ export function buildCommercial(html,renderThermal=null){
    return data({shifts,receipts});
   }
   return bad(404,'Operación no disponible.');
- }catch{return bad(503,'Servicio no disponible. No vuelvas a cobrar sin revisar el estado del pedido.');}
+ }catch(error){
+  const detail=String(error?.message||'');
+  if(detail.includes('DL_STOCK_RESERVA'))return bad(409,'No hay insumos vigentes suficientes para reservar el pedido.');
+  if(detail.includes('DL_STOCK_VENCIDO'))return bad(409,'No hay insumos vigentes suficientes para preparar. Pedí a Administración revisar el inventario.');
+  if(detail.includes('DL_RECIPE_REVISION'))return collide();
+  if(detail.includes('DL_RECIPE_INGREDIENT'))return bad(422,'Uno de los ingredientes de la receta ya no está disponible.');
+  return bad(503,'Servicio no disponible. No vuelvas a cobrar sin revisar el estado del pedido.');
+ }
  }};
 }

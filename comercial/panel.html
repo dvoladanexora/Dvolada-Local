@@ -109,7 +109,7 @@ function showLogin(){
 }
 function nav(view){
  const bar=make('div');bar.className='actions';
- for(const [id,name] of [['inicio','Operación'],...(viewer.role!=='cocina'?[['mesas','Mesas'],['comprobantes','Comprobantes']]:[]),...(viewer.role==='admin'?[['personal','Personal'],['catalogo','Menú'],['reporte','Reporte']]:[])]){
+ for(const [id,name] of [['inicio','Operación'],...(viewer.role!=='cocina'?[['mesas','Mesas'],['comprobantes','Comprobantes']]:[]),...(viewer.role==='admin'?[['personal','Personal'],['catalogo','Menú'],['inventario','Inventario'],['reporte','Reporte']]:[])]){
   if(id===view)continue;bar.append(button(name,()=>dashboard(id)));
  }
  bar.append(button('Cerrar sesión',async()=>{await req('logout',{});viewer=null;showLogin();}));return bar;
@@ -119,6 +119,7 @@ async function dashboard(view='inicio'){
  target.append(make('h2',viewer.restaurant),make('p',viewer.label+' · '+viewer.role),nav(view));
  if(view==='personal')await team(target);
  else if(view==='catalogo')await catalog(target);
+ else if(view==='inventario'&&viewer.role==='admin')await inventory(target);
  else if(view==='reporte')await report(target);
  else if(view==='comprobantes')await report(target,true);
  else if(view==='mesas'&&viewer.role!=='cocina')await tables(target);
@@ -162,8 +163,117 @@ async function catalog(target){
  const box=card('Menú'),[il,id]=field('Código del producto'),[nl,n]=field('Nombre del producto'),[pl,p]=field('Precio en lempiras','number');
  const fields=make('div');fields.className='stack';fields.append(il,nl,pl,button('Guardar producto',async()=>{await req('catalog',{id:id.value.trim(),label:n.value,price:cents(p.value)});await dashboard('catalogo');}));
  box.append(fields);
- for(const x of await req('catalog'))box.append(make('p',x.label+' ('+x.id+') · '+money(x.price)));
+ for(const x of await req('catalog')){
+  const row=make('section');row.append(make('p',x.label+' ('+x.id+') · '+money(x.price)));
+  const edit=button('Receta de '+x.label,()=>editRecipe(x,edit));row.append(edit);box.append(row);
+ }
  target.append(box);
+}
+const stockQty=value=>Number.isSafeInteger(value)?(value/1000).toLocaleString('es-HN',{maximumFractionDigits:3}):'0';
+const quantityInput=raw=>/^\d{1,6}(?:\.\d{1,3})?$/.test(raw)?Math.round(Number(raw)*1000):null;
+let inventoryOffset=0;
+function stockDialog(title,opening){
+ const el=make('dialog'),head=make('h2',title),body=make('div'),close=make('button','Cerrar');
+ el.className='reservation-window';el.setAttribute('aria-label',title);close.type='button';close.addEventListener('click',()=>el.close());
+ el.addEventListener('close',()=>{el.remove();opening?.focus();},{once:true});
+ el.append(head,close,body);document.body.append(el);el.showModal();
+ return {el,body};
+}
+async function inventory(target){
+ const box=card('Inventario y almacén'),items=await req('inventory?offset='+inventoryOffset);
+ function editor(ingredient){
+  const form=make('form'),[nl,n]=field('Nombre del ingrediente','text',ingredient?.label||''),
+   [ul,u]=select('Unidad base',[['kg','Kilogramos'],['l','Litros'],['unidad','Unidades']]),
+   [ml,m]=field('Existencia mínima','number',ingredient?.minimum===undefined?'0':String(ingredient.minimum/1000));
+  n.maxLength=60;n.required=true;m.min='0';m.step='.001';m.required=true;u.value=ingredient?.unit||'kg';u.disabled=!!ingredient;
+  const save=make('button',ingredient?'Guardar ingrediente':'Crear ingrediente'),op=ingredient?.id||uuid();
+  form.className='stack';form.append(nl,ul,ml,save);
+  form.addEventListener('submit',e=>{e.preventDefault();void invoke(async()=>{
+   await req('inventory',{op,label:n.value,unit:u.value,minimum:quantityInput(m.value)});
+   await dashboard('inventario');msg('Ingrediente guardado.');
+  },save)});
+  return form;
+ }
+ box.append(make('p','Agregá ingredientes, registrá lotes y sus costos. Configurá la receta de cada plato en Menú.'));
+ box.append(editor(null));
+ for(const ingredient of items.items){
+  const row=card(ingredient.label),unit=' '+ingredient.unit,available=ingredient.total-ingredient.reserved;
+  const stockStatus=available<=0?'Agotado':available<=ingredient.minimum?'Existencia baja':'Disponible';
+  row.append(make('strong',stockStatus+' · '+stockQty(available)+unit),
+   make('p','Vigente '+stockQty(ingredient.total)+unit+' · Reservada '+stockQty(ingredient.reserved)+unit+' · Vencida '+stockQty(ingredient.expired)+unit));
+  const lots=button('Lotes de '+ingredient.label,()=>inventoryLots(ingredient,lots));row.append(lots);
+  const edit=make('details');edit.append(make('summary','Editar '+ingredient.label),editor(ingredient));row.append(edit);
+  box.append(row);
+ }
+ if(inventoryOffset>0)box.append(button('Página anterior',async()=>{inventoryOffset-=30;await dashboard('inventario');}));
+ if(items.next!==null)box.append(button('Página siguiente',async()=>{inventoryOffset=items.next;await dashboard('inventario');}));
+ target.append(box);
+}
+async function inventoryLots(ingredient,opening){
+ const route='inventory/'+ingredient.id+'/lots',source=await req(route);
+ const {el,body}=stockDialog('Lotes de '+ingredient.label,opening);
+ const form=make('form'),[ql,q]=field('Cantidad en '+ingredient.unit,'number'),[cl,c]=field('Costo total (L)','number'),[dl,d]=field('Vencimiento opcional','date');
+ q.min='.001';q.step='.001';q.required=true;c.min='0';c.step='.01';c.required=true;
+ const save=make('button','Registrar entrada');form.className='stack';form.append(ql,cl,dl,save);
+ let attempt;const error=make('p');error.setAttribute('role','alert');body.append(error);
+ form.addEventListener('submit',e=>{e.preventDefault();void invoke(async()=>{
+  const entry={quantity:quantityInput(q.value),cost:cents(c.value),expiry:d.value||null},hash=JSON.stringify(entry);
+  if(attempt?.hash!==hash)attempt={hash,op:uuid()};
+  try{await req(route,{...entry,op:attempt.op});}catch(e){error.textContent=e.message;throw e;}
+  el.close();await dashboard('inventario');msg('Entrada registrada.');
+ },save)});
+ body.append(form,make('h3','Últimos 40 lotes'));
+ if(!source.lots.length)body.append(make('p','No hay entradas.'));
+ for(const l of source.lots){
+  const date=l.expires===9999999999?'Sin vencimiento':new Date((l.expires-21600)*1000).toISOString().slice(0,10);
+  const row=make('section');row.append(make('p',stockQty(l.remaining)+' de '+stockQty(l.quantity)+' '+ingredient.unit+' · '+money(l.cost)+' de costo original · '+date));body.append(row);
+  const wasteRoute='inventory/lots/'+l.id+'/waste',reasons=[['vencido','Vencido'],['danado','Dañado'],['derrame','Derrame'],['otro','Otro']];
+  const history=make('div');row.append(button('Ver mermas del lote',async()=>{
+   const entries=await req(wasteRoute);
+   history.replaceChildren(make('h4','Últimas 25 mermas'));
+   if(!entries.length)history.append(make('p','Sin mermas registradas.'));
+   for(const w of entries)history.append(make('p',stockQty(w.quantity)+' '+ingredient.unit+' · '+money(w.cost)+' · '+(reasons.find(([id])=>id===w.reason)?.[1]||'Otro')+' · '+w.note+' · '+w.employee));
+  }),history);
+  if(l.remaining>0){
+   const details=make('details'),form=make('form'),[ml,m]=field('Cantidad de merma en '+ingredient.unit,'number'),
+    [rl,r]=select('Motivo de merma',reasons),[nl,n]=field('Detalle de la merma');
+   r.value=l.expires<Math.floor(Date.now()/1000)?'vencido':'danado';
+   m.min='.001';m.max=String(l.remaining/1000);m.step='.001';m.required=true;n.minLength=5;n.maxLength=160;n.required=true;
+   const save=make('button','Guardar merma');form.className='stack';const warn=make('p');warn.setAttribute('role','alert');
+   form.append(ml,rl,nl,warn,save);details.append(make('summary','Registrar merma del lote'),form);row.append(details);
+   let attempt;form.addEventListener('submit',e=>{e.preventDefault();void invoke(async()=>{
+    const draft={quantity:quantityInput(m.value),reason:r.value,note:n.value.trim()},fingerprint=JSON.stringify(draft);
+    if(attempt?.fingerprint!==fingerprint){
+     if(!confirm('¿Descontar esta merma del lote? Esto no registra un egreso de caja.'))return;
+     attempt={fingerprint,op:uuid()};
+    }
+    try{await req(wasteRoute,{...draft,op:attempt.op});}catch(e){warn.textContent=e.message;throw e;}
+    el.close();await dashboard('inventario');msg('Merma registrada.');
+   },save)});
+  }
+ }
+}
+async function editRecipe(product,opening){
+ const route='recipes/'+product.id,source=await req(route),{el,body}=stockDialog('Receta de '+product.label,opening);
+ const form=make('form'),wrap=make('div'),save=make('button','Guardar receta'),options=source.ingredients.map(i=>[i.id,i.label+' ('+i.unit+')']);
+ form.className='stack';wrap.className='stack';const error=make('p');error.setAttribute('role','alert');
+ const add=button('Agregar ingrediente a la receta',()=>component());
+ function component(item){
+  if(!options.length||wrap.children.length>=16)return;
+  const row=make('section'),[il,i]=select('Ingrediente de receta',options),[ql,q]=field('Cantidad por porción','number',item?String(item.quantity/1000):'');
+  i.className='recipe-id';q.className='recipe-qty';q.required=true;q.min='.001';q.step='.001';q.max='1000';
+  if(item)i.value=item.ingredient_id;
+  row.append(il,ql,button('Quitar ingrediente',()=>row.remove()));wrap.append(row);
+ }
+ source.recipe.forEach(component);if(!options.length)add.disabled=true;
+ form.append(make('p','Cantidades por plato. Una receta vacía no reserva insumos.'),error,wrap,add,save);
+ form.addEventListener('submit',e=>{e.preventDefault();void invoke(async()=>{
+  const recipe=[...wrap.children].map(row=>({ingredient_id:row.querySelector('.recipe-id').value,quantity:quantityInput(row.querySelector('.recipe-qty').value)}));
+  if(!recipe.length&&source.recipe.length&&!confirm('¿Quitar toda la receta? Los pedidos nuevos de este plato ya no reservarán insumos.'))return;
+  try{await req(route,{recipe,revision:source.revision});}catch(e){error.textContent=e.message;throw e;}
+  el.close();msg('Receta guardada.');
+ },save)});
+ body.append(form);
 }
 async function report(target,history=false){
  const {shifts,receipts}=await req(history?'shift/history':'report'),box=card(history?'Comprobantes':'Arqueos y cobros');

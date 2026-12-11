@@ -8,9 +8,9 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
  const ownerSecret='a3'.repeat(24),ownerHash=createHash('sha256').update(ownerSecret).digest('hex'),idA=randomUUID(),idB=randomUUID(),fixture=[['restaurante-a','Restaurante ficticio A',A,idA],['restaurante-b','Restaurante ficticio B',B,idB]];
  for(const [slug,label,db,owner] of fixture){
   if(db===A){
-   await db.batch(schema.slice(0,-8).map(statement=>db.prepare(statement)));
-   for(const file of ['001-restaurant-tables.sql','002-table-reservations-and-layout.sql']){
-    const migration=fs.readFileSync(path.join(__dirname,'migrations',file),'utf8').trim().split(/;\n|;$/).filter(Boolean);
+   await db.batch(schema.slice(0,-23).map(statement=>db.prepare(statement)));
+   for(const file of ['001-restaurant-tables.sql','002-table-reservations-and-layout.sql','003-inventory-recipes.sql','004-inventory-waste.sql']){
+    const migration=fs.readFileSync(path.join(__dirname,'migrations',file),'utf8').trim().split(/;\n(?=CREATE|PRAGMA|$)/).filter(Boolean);
     for(let run=0;run<2;run++)await db.batch(migration.map(statement=>db.prepare(statement)));
    }
   }else await db.batch(schema.map(s=>db.prepare(s)));
@@ -97,6 +97,63 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
   assert.equal((await base(booking,{op:reservation.id,action:'attended'},cash)).status,409);
   assert.equal((await base(booking,{op:reservation.id,action:'cancelled'},cash)).status,200);
   assert.deepEqual(await (await base(booking,undefined,cash)).json(),[]);
+
+  const stockBase=(route,body)=>send(eB,route,body,adminB),ing=randomUUID(),lot1=randomUUID(),lot2=randomUUID();
+  assert.equal((await base('inventory',undefined,cash)).status,403);
+  assert.equal((await base('inventory',undefined,chef)).status,403);
+  assert.equal((await stockBase('inventory',{op:ing,label:'Harina QA',unit:'kg',minimum:500})).status,200);
+  assert.deepEqual((await (await base('inventory',undefined,admin)).json()).items,[]);
+  const lots='inventory/'+ing+'/lots',recipePath='recipes/baleada',tomorrow=new Date(Date.now()+2*86400000).toISOString().slice(0,10);
+  const addFirst={op:lot1,quantity:1000,cost:1000,expiry:tomorrow};
+  assert.equal((await stockBase(lots,addFirst)).status,201);
+  assert.equal((await stockBase(lots,addFirst)).status,200);
+  assert.equal((await stockBase(lots,{op:lot2,quantity:2000,cost:4000})).status,201);
+  const recipe={recipe:[{ingredient_id:ing,quantity:2000}],revision:'[]'};
+  assert.equal((await stockBase(recipePath,recipe)).status,200);
+  assert.equal((await stockBase(recipePath,recipe)).status,409);
+  assert.equal((await base(recipePath,recipe,cash)).status,403);
+  assert.equal((await stockBase('shift',{op:randomUUID(),opening:0})).status,201);
+  const orderB=op=>({op,lines:[{product:'baleada',qty:1}],expected:6000,destination:'Para llevar'});
+  const contenders=[randomUUID(),randomUUID()];
+  const allocation=await Promise.all(contenders.map(op=>stockBase('orders',orderB(op))));
+  assert.deepEqual(allocation.map(x=>x.status).sort(),[201,409]);
+  const winner=contenders[allocation.findIndex(x=>x.status===201)];
+  assert.equal((await stockBase('orders',orderB(winner))).status,200);
+  assert.equal((await (await stockBase('orders')).json()).length,1);
+  let inventory=(await (await stockBase('inventory')).json()).items[0];
+  assert.equal(inventory.total,3000);assert.equal(inventory.reserved,2000);
+  assert.equal((await stockBase('orders/'+winner+'/cancel',{})).status,200);
+  assert.equal((await (await stockBase('inventory')).json()).items[0].reserved,0);
+  const nextB=randomUUID();
+  assert.equal((await stockBase('orders',orderB(nextB))).status,201);
+  const currentRecipe=await (await stockBase(recipePath)).json();
+  assert.equal((await stockBase(recipePath,{revision:currentRecipe.revision,recipe:[{ingredient_id:ing,quantity:1000}]})).status,200);
+  assert.equal((await stockBase('orders/'+nextB+'/prepare',{})).status,200);
+  assert.equal((await stockBase('orders/'+nextB+'/prepare',{})).status,409);
+  const consumed=(await B.prepare('SELECT lot_id,quantity,cost FROM inventory_consumption WHERE order_id=?').bind(nextB).all()).results;
+  assert.deepEqual(consumed.sort((a,b)=>a.cost-b.cost),[{lot_id:lot1,quantity:1000,cost:1000},{lot_id:lot2,quantity:1000,cost:2000}]);
+  inventory=(await (await stockBase('inventory')).json()).items[0];
+  assert.equal(inventory.total,1000);assert.equal(inventory.reserved,0);
+  const waiting=randomUUID();
+  assert.equal((await stockBase('orders',orderB(waiting))).status,201);
+  const wastePath='inventory/lots/'+lot2+'/waste',wasteIds=[randomUUID(),randomUUID()];
+  const spoil=op=>({op,quantity:1000,reason:'vencido',note:'Lote ficticio para merma'});
+  assert.equal((await stockBase(wastePath,{...spoil(wasteIds[0]),reason:'danado'})).status,409);
+  assert.equal((await stockBase(wastePath,spoil(wasteIds[0]))).status,409);
+  assert.equal((await base(wastePath,undefined,cash)).status,403);
+  await B.prepare('UPDATE inventory_lots SET expires=? WHERE id=?').bind(Math.floor(Date.now()/1000)-1,lot2).run();
+  assert.equal((await stockBase('orders/'+waiting+'/prepare',{})).status,409);
+  assert.equal((await B.prepare('SELECT status FROM orders WHERE id=?').bind(waiting).first()).status,'pendiente');
+  assert.equal((await stockBase('orders/'+waiting+'/cancel',{})).status,200);
+  const deductions=await Promise.all(wasteIds.map(op=>stockBase(wastePath,spoil(op))));
+  assert.deepEqual(deductions.map(x=>x.status).sort(),[201,409]);
+  const accepted=wasteIds[deductions.findIndex(x=>x.status===201)];
+  assert.equal((await stockBase(wastePath,spoil(accepted))).status,200);
+  const waste=(await (await stockBase(wastePath)).json());
+  assert.equal(waste.length,1);assert.equal(waste[0].cost,2000);
+  assert.deepEqual(await (await base(wastePath,undefined,admin)).json(),[]);
+  assert.equal((await stockBase('orders/'+nextB+'/ready',{})).status,200);
+  assert.equal((await stockBase('orders/'+nextB+'/pay',{op:randomUUID(),amount:6000,method:'efectivo'})).status,201);
 
   const shift=randomUUID(),order=randomUUID();
   const opens=await Promise.all([shift,randomUUID()].map(op=>base('shift',{op,opening:10000},cash)));assert.deepEqual(opens.map(x=>x.status).sort(),[201,409]);
@@ -220,6 +277,37 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
   await form.getByLabel('Usuario',{exact:true}).fill('adminnex');await form.getByLabel('Contraseña').fill(ownerSecret);
   await form.getByRole('button',{name:'Iniciar sesión',exact:true}).click();
   await p.getByRole('heading',{name:'Restaurante ficticio A'}).waitFor();assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),390);
+  await p.getByRole('button',{name:'Inventario',exact:true}).click();
+  await p.getByLabel('Nombre del ingrediente',{exact:true}).fill('Insumo de prueba móvil');
+  await p.getByRole('button',{name:'Crear ingrediente',exact:true}).click();
+  await p.getByRole('button',{name:'Lotes de Insumo de prueba móvil',exact:true}).click();
+  const lotWindow=p.getByRole('dialog',{name:'Lotes de Insumo de prueba móvil'});
+  await lotWindow.getByLabel('Cantidad en kg',{exact:true}).fill('1.5');
+  await lotWindow.getByLabel('Costo total (L)',{exact:true}).fill('50');
+  await lotWindow.getByRole('button',{name:'Registrar entrada',exact:true}).click();
+  await p.getByText('Entrada registrada.',{exact:true}).waitFor();
+  await p.getByRole('button',{name:'Lotes de Insumo de prueba móvil',exact:true}).click();
+  await lotWindow.getByText('Registrar merma del lote',{exact:true}).click();
+  await lotWindow.getByLabel('Cantidad de merma en kg',{exact:true}).fill('0.125');
+  await lotWindow.getByLabel('Detalle de la merma',{exact:true}).fill('Derrame en prueba móvil');
+  await lotWindow.getByRole('button',{name:'Guardar merma',exact:true}).click();
+  await p.getByText('Merma registrada.',{exact:true}).waitFor();
+  await p.getByRole('button',{name:'Lotes de Insumo de prueba móvil',exact:true}).click();
+  await lotWindow.getByRole('button',{name:'Ver mermas del lote',exact:true}).click();
+  await lotWindow.getByText(/Derrame en prueba móvil/).waitFor();
+  await lotWindow.getByRole('button',{name:'Cerrar',exact:true}).click();
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),390);
+  await p.getByRole('button',{name:'Menú',exact:true}).click();
+  await p.getByLabel('Código del producto',{exact:true}).fill('arepa-qa');
+  await p.getByLabel('Nombre del producto',{exact:true}).fill('Arepa QA');
+  await p.getByLabel('Precio en lempiras',{exact:true}).fill('25');
+  await p.getByRole('button',{name:'Guardar producto',exact:true}).click();
+  await p.getByRole('button',{name:'Receta de Arepa QA',exact:true}).click();
+  const recWindow=p.getByRole('dialog',{name:'Receta de Arepa QA'});
+  await recWindow.getByRole('button',{name:'Agregar ingrediente a la receta',exact:true}).click();
+  await recWindow.getByLabel('Cantidad por porción',{exact:true}).fill('0.25');
+  await recWindow.getByRole('button',{name:'Guardar receta',exact:true}).click();
+  await p.getByText('Receta guardada.',{exact:true}).waitFor();
   await p.getByRole('button',{name:'Mesas',exact:true}).click();
   await p.getByRole('button',{name:'Ver croquis',exact:true}).click();
   await p.getByLabel('Distancia izquierda (%)').fill('28');
@@ -399,6 +487,6 @@ const {Miniflare}=require(process.env.MINIFLARE_PATH),{chromium}=require(process
   await activeTicket(ready,'Listo',true);
   assert.deepEqual(errs,[]);
 
-  console.log('PASS 2 D1 and mobile Chromium: accounts, single-use and revocation, separate databases, cashier/kitchen/admin, server prices, multi-item order and receipt, immutable prices, mixed payment, race-free expenses, denominations, cash close, authorized 58/80 mm PDFs, kitchen history cursor and ticket, audit.');
+  console.log('PASS 2 D1 and mobile Chromium: audited and idempotent concurrent waste, inventory, lot/recipe UI, bounded reservation race, atomic FEFO and impact of expiration, accounts, single-use and revocation, separate databases, cashier/kitchen/admin, server prices, multi-item order and receipt, immutable prices, mixed payment, race-free expenses, denominations, cash close, authorized 58/80 mm PDFs, kitchen history cursor and ticket, audit.');
  }finally{if(b)await b.close();server.close();await dbs.dispose();fs.rmSync(tmp,{recursive:true,force:true});}
 })().catch(e=>{console.error(e);process.exitCode=1;});
