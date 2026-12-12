@@ -64,6 +64,19 @@ const validPlanPng=(png)=>{
 };
 const changes=x=>x.meta.changes;
 const invalidCode=(supplied,stored)=>{let d=supplied.length^stored.length;for(let i=0;i<supplied.length;i++)d|=supplied.charCodeAt(i)^(stored.charCodeAt(i)||0);return d!==0;};
+const passwordRule='Usá una contraseña de 14 a 128 caracteres, distinta a tu usuario.';
+const passwordAccepted=(value,user)=>typeof value==='string'&&value.length>=14&&value.length<=128&&value.trim().length>=14&&!/[\x00-\x1f\x7f]/.test(value)&&value.toLowerCase()!==user;
+const pepperAccepted=pepper=>typeof pepper==='string'&&/^[a-f0-9]{64}$/.test(pepper);
+const passwordVerifier=/^pbkdf2-hmac-sha256\$100000\$([a-f0-9]{32})\$[a-f0-9]{64}$/;
+const octets=value=>Uint8Array.from(value.match(/../g),x=>parseInt(x,16));
+// A per-installation secret protects the database hashes separately. Never ship this secret in assets.
+async function makeVerifier(password,pepper,salt=random(16)){
+ const hmac=await crypto.subtle.importKey('raw',octets(pepper),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+ const input=await crypto.subtle.sign('HMAC',hmac,enc.encode(password));
+ const key=await crypto.subtle.importKey('raw',input,'PBKDF2',false,['deriveBits']);
+ const bits=await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:octets(salt),iterations:100000},key,256);
+ return 'pbkdf2-hmac-sha256$100000$'+salt+'$'+hex(bits);
+}
 const stamp=()=>Math.floor(Date.now()/1000);
 const requested=(d)=>typeof d?.op==='string'&&id.test(d.op);
 function cartLines(value){
@@ -164,10 +177,13 @@ export function buildCommercial(html,renderThermal=null){
    const allowed=await e.LOCAL_LOGIN_LIMIT.limit({key:e.LOCAL_INSTALLATION+':'+(r.headers.get('CF-Connecting-IP')||'local')});
    if(!allowed.success)return bad(429,'Esperá un minuto antes de intentar otra vez.');
    const d=await body(r),user=parse(d?.user,32).toLowerCase(),credential=d?.credential;
-   if(!handle.test(user)||typeof credential!=='string'||!code.test(credential))return unauthorized();
+   if(!handle.test(user)||typeof credential!=='string'||credential.length>128)return unauthorized();
    const a=await sql('SELECT id,verifier,role,pending,expires FROM employees WHERE username=? AND active=1',user).first();
-   const verified=await hash(credential);
-   if(!a||invalidCode(verified,a.verifier)||!!a.pending!==activate||(activate&&a.expires<=now))return unauthorized();
+   const derived=a&&passwordVerifier.exec(a.verifier);
+   if(!a||!!a.pending!==activate||(activate&&a.expires<=now))return unauthorized();
+   if(derived?(!passwordAccepted(credential,user)||activate||!pepperAccepted(e.LOCAL_PASSWORD_PEPPER)):(!code.test(credential)||!/^[a-f0-9]{64}$/.test(a.verifier)))return unauthorized();
+   const verified=derived?await makeVerifier(credential,e.LOCAL_PASSWORD_PEPPER,derived[1]):await hash(credential);
+   if(invalidCode(verified,a.verifier))return unauthorized();
    if(activate){
     // The permanent secret is also generated randomly (192 bits), never user-chosen.
     const secret=random(24);
@@ -260,14 +276,16 @@ export function buildCommercial(html,renderThermal=null){
    if(r.method==='GET')return data((await sql('SELECT id,username,label,role,active,pending,expires FROM employees ORDER BY username LIMIT 250').all()).results);
    const d=await body(r),user=parse(d?.user,32).toLowerCase(),label=parse(d?.label,80),role=d?.role;
    if(!handle.test(user)||!safe(label,80)||!['caja','cocina'].includes(role))return invalid();
-   if(d?.method!==undefined&&!['password','activation'].includes(d.method))return invalid();
-   const direct=d?.method==='password',credential=random(24),emp=crypto.randomUUID(),expiry=direct?null:now+86400;
+   if(!passwordAccepted(d.password,user))return bad(422,passwordRule);
+   if(!pepperAccepted(e.LOCAL_PASSWORD_PEPPER))return bad(503,'Contraseñas no configuradas para esta instalación.');
+   if(!(await e.LOCAL_LOGIN_LIMIT.limit({key:e.LOCAL_INSTALLATION+':team:'+actor.id})).success)return bad(429,'Esperá un minuto antes de volver a intentar.');
+   const emp=crypto.randomUUID(),verifier=await makeVerifier(d.password,e.LOCAL_PASSWORD_PEPPER);
    const ops=await db.batch([
-    sql('INSERT OR IGNORE INTO employees(id,username,label,role,verifier,pending,expires) SELECT ?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM employees)<250',emp,user,label,role,await hash(credential),direct?0:1,expiry),
+    sql('INSERT OR IGNORE INTO employees(id,username,label,role,verifier,pending,expires) SELECT ?,?,?,?,?,0,NULL WHERE (SELECT COUNT(*) FROM employees)<250',emp,user,label,role,verifier),
     sql("INSERT INTO audit(at,actor,kind,subject) SELECT ?,?,'cuenta.creada',id FROM employees WHERE id=?",now,actor.id,emp)
    ]);
    if(!changes(ops[0]))return collide();
-   return data(direct?{username:user,credential}:{username:user,activation:credential,expires:expiry},201);
+   return data({username:user},201);
   }
   const account=p.match(/^\/api\/team\/([0-9a-f-]{36})\/(disable|reset)$/);
   if(account&&r.method==='POST'){
@@ -281,12 +299,16 @@ export function buildCommercial(html,renderThermal=null){
      sql("INSERT INTO audit(at,actor,kind,subject) VALUES(?,?,'cuenta.bloqueada',?)",now,actor.id,emp)
     ]);return data({ok:true});
    }
-   const activation=random(24),expiry=now+86400;
+   const d=await body(r);
+   if(!passwordAccepted(d?.password,person.username))return bad(422,passwordRule);
+   if(!pepperAccepted(e.LOCAL_PASSWORD_PEPPER))return bad(503,'Contraseñas no configuradas para esta instalación.');
+   if(!(await e.LOCAL_LOGIN_LIMIT.limit({key:e.LOCAL_INSTALLATION+':team:'+actor.id})).success)return bad(429,'Esperá un minuto antes de volver a intentar.');
+   const verifier=await makeVerifier(d.password,e.LOCAL_PASSWORD_PEPPER);
    await db.batch([
-    sql('UPDATE employees SET active=1,pending=1,verifier=?,expires=? WHERE id=?',await hash(activation),expiry,emp),
+    sql('UPDATE employees SET active=1,pending=0,verifier=?,expires=NULL WHERE id=?',verifier,emp),
     sql('DELETE FROM sessions WHERE employee=?',emp),
-    sql("INSERT INTO audit(at,actor,kind,subject) VALUES(?,?,'cuenta.reactivada',?)",now,actor.id,emp)
-   ]);return data({username:person.username,activation,expires:expiry});
+    sql("INSERT INTO audit(at,actor,kind,subject) VALUES(?,?,'cuenta.contrasena_reemplazada',?)",now,actor.id,emp)
+   ]);return data({username:person.username});
   }
   if(p==='/api/tables'){
    if(!allow(actor,'admin','caja'))return blocked();

@@ -102,23 +102,25 @@ function secret(parent,title,value,next){
 }
 function showLogin(){
  epoch++;currentView='';basket=[];basketShift=null;basketDest='Para llevar';orderAttempt=null;basketTable=null;chooseTable=null;selectedSalon='';payoutRetries.clear();payoutPlans.clear();app.replaceChildren();
- const sign=card('Entrar a tu negocio'),activation=card('Activar cuenta individual'),grid=make('div');grid.className='grid';
+ const sign=card('Entrar a tu negocio'),activation=card('Configurar acceso inicial'),grid=make('div');grid.className='grid';
+ const setup=new URLSearchParams(location.search).get('configuracion')==='inicial';
  for(const [box,path,caption] of [[sign,'login','Iniciar sesión'],[activation,'activate','Activar cuenta']]){
   const [ul,u]=field('Usuario'),[pl,p]=field(path==='login'?'Contraseña':'Código de activación','password');u.autocomplete='username';p.autocomplete=path==='login'?'current-password':'one-time-code';
   const form=make('form');form.className='stack';
   const submit=make('button',caption);submit.type='submit';form.append(ul,pl,submit);
   form.addEventListener('submit',e=>{e.preventDefault();void invoke(async()=>{
-   const result=await req(path,{user:u.value,credential:p.value.trim()});p.value='';
+   const credential=path==='activate'?p.value.trim():p.value;p.value='';
+   const result=await req(path,{user:u.value,credential});
    if(path==='activate'){sign.hidden=true;secret(box,'Tu nuevo código de acceso',result.credential,()=>showLogin());}
    else{viewer=await req('me');await dashboard();}
   },submit);});
   box.append(form);
  }
- grid.append(sign,activation);app.append(grid);
+ grid.append(sign);if(setup)grid.append(activation);app.append(grid);
 }
 function nav(view){
  const bar=make('div');bar.className='actions';
- for(const [id,name] of [['inicio','Operación'],...(viewer.role!=='cocina'?[['mesas','Mesas'],['comprobantes','Comprobantes']]:[]),...(viewer.role==='admin'?[['personal','Personal'],['catalogo','Menú'],['inventario','Inventario'],['compras','Compras'],['reporte','Reporte'],['contabilidad','Contabilidad']]:[])]){
+ for(const [id,name] of [['inicio','Operación'],...(viewer.role!=='cocina'?[['mesas','Mesas'],['comprobantes','Comprobantes']]:[]),...(viewer.role==='admin'?[['personal','Usuarios'],['catalogo','Menú'],['inventario','Inventario'],['compras','Compras'],['reporte','Reporte'],['contabilidad','Contabilidad']]:[])]){
   if(id===view)continue;bar.append(button(name,()=>dashboard(id)));
  }
  bar.append(button('Cerrar sesión',async()=>{await req('logout',{});viewer=null;showLogin();}));return bar;
@@ -149,22 +151,37 @@ async function dashboard(view='inicio'){
 }
 async function team(target){
  const box=card('Cuentas del personal'),newBox=card('Crear empleado');
- const [ul,u]=field('Usuario nuevo'),[nl,n]=field('Nombre del empleado'),[rl,role]=select('Permiso',[['caja','Caja'],['cocina','Cocina']]);
- const [ml,method]=select('Tipo de acceso',[['password','Contraseña segura · acceso inmediato'],['activation','Código de activación · un solo uso']]);
- const fields=make('div');fields.className='stack';fields.append(ul,nl,rl,ml,make('p','El sistema genera una contraseña distinta para cada persona y la muestra una sola vez.'),button('Crear cuenta',async()=>{
-  const x=await req('team',{user:u.value,label:n.value,role:role.value,method:method.value});
-  secret(newBox,(x.credential?'Contraseña de ':'Activación de ')+x.username,x.credential||x.activation,()=>dashboard('personal'));
- }));
+ const [ul,u]=field('Usuario nuevo'),[rl,role]=select('Rol',[['caja','Caja'],['cocina','Cocina']]);
+ const [pl,password]=field('Contraseña','password');
+ u.autocomplete='off';
+ password.required=true;password.minLength=14;password.maxLength=128;password.autocomplete='new-password';
+ const hint=make('p','Usá al menos 14 caracteres. El empleado podrá ingresar con este usuario y esta contraseña.');
+ const fields=make('form');fields.className='stack';
+ const submit=make('button','Crear cuenta');submit.type='submit';
+ fields.append(ul,pl,rl,hint,submit);
+ fields.addEventListener('submit',event=>{event.preventDefault();void invoke(async()=>{
+  const payload={user:u.value,label:u.value.trim(),role:role.value,password:password.value};
+  password.value='';
+  const x=await req('team',payload);
+  await dashboard('personal');msg('Cuenta de '+x.username+' lista para ingresar.');
+ },submit);});
  newBox.append(fields);
  for(const x of await req('team')){
-  const row=make('section');row.append(make('strong',x.label+' · '+x.username),make('p',x.role+' · '+(x.pending?'Por activar':x.active?'Activa':'Bloqueada')));
+  const row=make('section');row.append(make('strong',x.label+' · '+x.username),make('p',x.role+' · '+(x.pending?'Requiere nueva contraseña':x.active?'Activa':'Bloqueada')));
   if(x.role!=='admin'){
    const controls=make('div');controls.className='actions';
    if(x.active)controls.append(button('Bloquear '+x.username,async()=>{if(confirm('¿Bloquear esta cuenta y cerrar sus sesiones?')){await req('team/'+x.id+'/disable',{});await dashboard('personal');}}));
-   controls.append(button('Generar activación para '+x.username,async()=>{
-    if(!confirm('¿Invalidar el código anterior y cerrar sus sesiones?'))return;
-    const y=await req('team/'+x.id+'/reset',{});secret(row,'Activación de '+y.username,y.activation,()=>dashboard('personal'));
-   }));row.append(controls);
+   const [rl,replacement]=field('Nueva contraseña para '+x.username,'password');
+   replacement.minLength=14;replacement.maxLength=128;replacement.autocomplete='new-password';
+   const resetForm=make('form'),reset=make('button','Cambiar contraseña y cerrar sesiones');
+   reset.type='submit';replacement.required=true;resetForm.append(rl,reset);
+   resetForm.addEventListener('submit',event=>{event.preventDefault();void invoke(async()=>{
+    if(!confirm('¿Reemplazar la contraseña y cerrar las sesiones de esta cuenta?'))return;
+    const password=replacement.value;replacement.value='';
+    await req('team/'+x.id+'/reset',{password});
+    await dashboard('personal');msg('Contraseña reemplazada.');
+   },reset);});
+   controls.append(resetForm);row.append(controls);
   }
   box.append(row);
  }
